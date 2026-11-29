@@ -608,6 +608,7 @@ with tab_ocr_co:
                         if extracted_data:
                             st.session_state["ocr_data"] = extracted_data
                             st.session_state["signed_pdf_bytes"] = None
+                            st.session_state["show_signed_pdf_preview"] = False
                             st.rerun()
 
         # ---------------------------------------------------------
@@ -630,6 +631,7 @@ with tab_ocr_co:
                             st.session_state["tab3_header_info"] = header_info
                             st.session_state["last_loaded_excel_sig"] = file_sig
                             st.session_state["signed_pdf_bytes"] = None
+                            st.session_state["show_signed_pdf_preview"] = False
                             if header_info.get("bo_sung_header"):
                                 st.info("ℹ️ File chưa có tiêu đề đầu trang — hệ thống đã tự động bổ sung header chuẩn để ký và xuất PDF.")
                             st.success(f"✅ Đã nạp thành công {len(df_load)} mã C/O từ file Excel!")
@@ -1062,17 +1064,39 @@ with tab_ocr_co:
 
                         st.session_state["signed_pdf_bytes"] = pdf_bytes
                         st.session_state["signed_pdf_name"] = ten_file_xuat_ra
+                        st.session_state["show_signed_pdf_preview"] = False
 
             if st.session_state.get("signed_pdf_bytes"):
                 st.success(f"✅ File đã ký sẵn sàng: **{st.session_state['signed_pdf_name']}**")
-                st.download_button(
-                    label="📥 TẢI FILE PDF ĐÃ KÝ VỀ MÁY / ĐIỆN THOẠI",
-                    data=st.session_state["signed_pdf_bytes"],
-                    file_name=st.session_state["signed_pdf_name"],
-                    mime="application/pdf",
-                    type="primary",
-                    use_container_width=True,
-                )
+                col_dl_pdf, col_prev_pdf = st.columns([2, 1])
+                with col_dl_pdf:
+                    st.download_button(
+                        label="📥 TẢI FILE PDF ĐÃ KÝ VỀ MÁY / ĐIỆN THOẠI",
+                        data=st.session_state["signed_pdf_bytes"],
+                        file_name=st.session_state["signed_pdf_name"],
+                        mime="application/octet-stream",
+                        type="primary",
+                        use_container_width=True,
+                    )
+                with col_prev_pdf:
+                    is_previewing = st.session_state.get("show_signed_pdf_preview", False)
+                    btn_preview_label = "❌ ĐÓNG XEM TRƯỚC" if is_previewing else "👁️ XEM TRƯỚC PDF"
+                    if st.button(btn_preview_label, use_container_width=True, key="btn_toggle_preview_signed_pdf"):
+                        st.session_state["show_signed_pdf_preview"] = not is_previewing
+                        st.rerun()
+
+                if st.session_state.get("show_signed_pdf_preview", False):
+                    with st.container(border=True):
+                        st.markdown(f"**📄 Xem trước: {st.session_state['signed_pdf_name']}**")
+                        try:
+                            with pdfplumber.open(io.BytesIO(st.session_state["signed_pdf_bytes"])) as pdf_prev:
+                                total_pages = len(pdf_prev.pages)
+                                for p_idx, p_page in enumerate(pdf_prev.pages, start=1):
+                                    st.caption(f"Trang {p_idx}/{total_pages}")
+                                    page_img = p_page.to_image(resolution=150).original
+                                    st.image(page_img, use_container_width=True)
+                        except Exception as prev_err:
+                            st.warning(f"Không thể hiển thị bản xem trước: {prev_err}")
 
             st.markdown("<div style='margin-top: 10px;'></div>", unsafe_allow_html=True)
             if st.button("🔄 Tải Lại Phiên Mới (Xóa Trắng)"):
@@ -1082,6 +1106,7 @@ with tab_ocr_co:
                 st.session_state["last_loaded_excel_sig"] = ""
                 st.session_state["signed_pdf_bytes"] = None
                 st.session_state["signed_pdf_name"] = ""
+                st.session_state["show_signed_pdf_preview"] = False
                 keys_to_reset = ["upload_pdfs_ocr", "upload_excel_to_sign", "co_data_editor", "canvas_ky_ten_2"]
                 for key in keys_to_reset:
                     if key in st.session_state:
