@@ -40,11 +40,19 @@ def clear_master_cache():
     _cached_query_df.clear()
 
 
-# --- HÀM ĐỌC & CHUẨN HÓA FILE EXCEL C/O (HỖ TRỢ FILE THIẾU HEADER ĐẦU TRANG) ---
+# --- HÀM ĐỌC & CHUẨN HÓA FILE EXCEL C/O (HỖ TRỢ FILE CHƯA ĐÚNG CHUẨN / THIẾU HEADER) ---
+CO_HEADER_ALIASES = {
+    "số co", "so co", "mã co", "ma co",
+    "số c/o bản gốc", "so c/o ban goc", "số c/o", "so c/o",
+    "c/o", "co", "mã c/o", "ma c/o", "số chứng từ c/o", "so chung tu c/o"
+}
+
+
 def chuan_hoa_chuoi(text):
     if pd.isna(text):
         return ""
     s = unicodedata.normalize("NFC", str(text)).strip().lower()
+    s = re.sub(r"[:：.*]+$", "", s).strip()
     return " ".join(s.split())
 
 
@@ -63,55 +71,90 @@ def format_ngay_cell(val):
 
 
 def doc_va_chuan_hoa_excel_co(uploaded_file):
-    # Đọc thô không header để tự dò dòng tiêu đề bảng (trong 10 dòng đầu)
-    df_raw = pd.read_excel(uploaded_file, header=None)
+    uploaded_file.seek(0)
+    xl = pd.ExcelFile(uploaded_file)
+    chosen_sheet = xl.sheet_names[0]
     header_row_idx = None
     ten_dai_ly_tu_file = ""
 
-    for idx in range(min(10, len(df_raw))):
-        row_vals = [chuan_hoa_chuoi(v) for v in df_raw.iloc[idx].tolist()]
-        for cell_raw in df_raw.iloc[idx].tolist():
-            if pd.notna(cell_raw) and "gởi công ty:" in chuan_hoa_chuoi(cell_raw):
-                ten_dai_ly_tu_file = str(cell_raw).split(":", 1)[-1].strip()
+    # Quét qua các sheet và 25 dòng đầu để tự nhận diện dòng tiêu đề bảng
+    for sheet in xl.sheet_names:
+        df_raw = xl.parse(sheet, header=None)
+        if df_raw.empty:
+            continue
 
-        if any(col in row_vals for col in ["số co", "so co", "mã co", "ma co", "số c/o bản gốc", "so c/o ban goc", "số c/o"]):
-            header_row_idx = idx
+        for idx in range(min(25, len(df_raw))):
+            row_vals = [chuan_hoa_chuoi(v) for v in df_raw.iloc[idx].tolist()]
+            for cell_raw in df_raw.iloc[idx].tolist():
+                if pd.notna(cell_raw) and (
+                    "gởi công ty:" in chuan_hoa_chuoi(cell_raw)
+                    or "gửi công ty:" in chuan_hoa_chuoi(cell_raw)
+                ):
+                    ten_dai_ly_tu_file = str(cell_raw).split(":", 1)[-1].strip()
+
+            if any(col in CO_HEADER_ALIASES for col in row_vals):
+                chosen_sheet = sheet
+                header_row_idx = idx
+                break
+
+        if header_row_idx is not None:
             break
 
+    # Trường hợp file thô không có dòng tiêu đề cột (chỉ liệt kê danh sách mã C/O)
     if header_row_idx is None:
-        return None, "Không tìm thấy cột 'Số CO' hoặc 'SỐ C/O BẢN GỐC' trong file Excel."
+        df_raw = xl.parse(chosen_sheet, header=None).dropna(how="all")
+        co_col_idx = None
+        for col_i in range(df_raw.shape[1]):
+            vals = df_raw.iloc[:, col_i].dropna().astype(str).str.strip()
+            if any(re.search(r"(VN[\.\-\s]?[A-Z]{2}|^\d{2}/\d{2}/\d+)", v, re.IGNORECASE) for v in vals):
+                co_col_idx = col_i
+                break
 
-    uploaded_file.seek(0)
-    df = pd.read_excel(uploaded_file, header=header_row_idx)
+        if co_col_idx is None:
+            return None, "Không tìm thấy cột 'Số CO' hoặc 'SỐ C/O BẢN GỐC' trong file Excel."
 
-    rename_map = {}
-    for col in df.columns:
-        c_norm = chuan_hoa_chuoi(col)
-        if c_norm in ["stt", "số tt", "so tt"]:
-            rename_map[col] = "STT"
-        elif c_norm in ["số co", "so co", "mã co", "ma co", "số c/o bản gốc", "so c/o ban goc", "số c/o"]:
-            rename_map[col] = "SỐ C/O BẢN GỐC"
-        elif c_norm in ["ký nhận", "kí nhận", "ky nhan", "ki nhan", "tên người nhận", "ten nguoi nhan"]:
-            rename_map[col] = "KÝ NHẬN"
-        elif c_norm in ["ngày nhận", "ngay nhan"]:
-            rename_map[col] = "NGÀY NHẬN"
+        df = pd.DataFrame()
+        df["SỐ C/O BẢN GỐC"] = df_raw.iloc[:, co_col_idx]
+        df["KÝ NHẬN"] = ""
+        df["NGÀY NHẬN"] = ""
+        has_top_header = False
+    else:
+        df = xl.parse(chosen_sheet, header=header_row_idx)
 
-    df = df.rename(columns=rename_map)
+        rename_map = {}
+        for col in df.columns:
+            c_norm = chuan_hoa_chuoi(col)
+            if c_norm in ["stt", "số tt", "so tt", "tt"]:
+                rename_map[col] = "STT"
+            elif c_norm in CO_HEADER_ALIASES:
+                rename_map[col] = "SỐ C/O BẢN GỐC"
+            elif c_norm in ["ký nhận", "kí nhận", "ky nhan", "ki nhan", "tên người nhận", "ten nguoi nhan", "người nhận", "nguoi nhan"]:
+                rename_map[col] = "KÝ NHẬN"
+            elif c_norm in ["ngày nhận", "ngay nhan", "ngày bàn giao", "ngay ban giao"]:
+                rename_map[col] = "NGÀY NHẬN"
 
-    if "SỐ C/O BẢN GỐC" not in df.columns:
-        return None, "File thiếu cột bắt buộc: Số CO."
+        df = df.rename(columns=rename_map)
+
+        if "SỐ C/O BẢN GỐC" not in df.columns:
+            return None, "File thiếu cột bắt buộc: Số CO."
+
+        has_top_header = header_row_idx > 0
 
     for required_col in ["STT", "SỐ C/O BẢN GỐC", "KÝ NHẬN", "NGÀY NHẬN"]:
         if required_col not in df.columns:
             df[required_col] = ""
 
-    df = df[df["SỐ C/O BẢN GỐC"].notna() & (df["SỐ C/O BẢN GỐC"].astype(str).str.strip() != "")].copy()
+    df = df[
+        df["SỐ C/O BẢN GỐC"].notna()
+        & (df["SỐ C/O BẢN GỐC"].astype(str).str.strip() != "")
+        & (df["SỐ C/O BẢN GỐC"].astype(str).str.strip().str.lower() != "nan")
+    ].copy()
+
     df["SỐ C/O BẢN GỐC"] = df["SỐ C/O BẢN GỐC"].astype(str).str.strip()
     df["STT"] = range(1, len(df) + 1)
-    df["KÝ NHẬN"] = df["KÝ NHẬN"].fillna("").astype(str).str.strip()
+    df["KÝ NHẬN"] = df["KÝ NHẬN"].fillna("").astype(str).str.strip().replace({"nan": "", "None": ""})
     df["NGÀY NHẬN"] = df["NGÀY NHẬN"].apply(format_ngay_cell)
 
-    has_top_header = header_row_idx > 0
     header_info = {
         "cong_ty": "CÔNG TY FORTUNATE HONGKONG VIỆT NAM",
         "dai_ly": ten_dai_ly_tu_file,
@@ -148,6 +191,25 @@ def safe_pdf_text(text_val, use_unicode=True):
         return s
     s = s.replace('đ', 'd').replace('Đ', 'D')
     return ''.join(c for c in unicodedata.normalize('NFD', s) if unicodedata.category(c) != 'Mn')
+
+
+def tinh_kich_thuoc_anh_pdf(img_obj, max_w=125.0, max_h=75.0):
+    """Tính kích thước hiển thị ảnh trên PDF an toàn, tránh TypeError/ZeroDivisionError."""
+    try:
+        w_img_px = float(img_obj.size[0])
+        h_img_px = float(img_obj.size[1])
+    except Exception:
+        w_img_px, h_img_px = float(max_w), float(max_h)
+
+    if w_img_px <= 0 or h_img_px <= 0:
+        return float(max_w), float(max_h)
+
+    render_w = float(max_w)
+    render_h = (h_img_px / w_img_px) * render_w
+    if render_h > float(max_h):
+        render_h = float(max_h)
+        render_w = (w_img_px / h_img_px) * render_h
+    return float(render_w), float(render_h)
 
 
 def nhan_dien_form_co_tu_so(so_co):
@@ -661,23 +723,23 @@ with tab_ocr_co:
                     with st.spinner("⏳ Đang tính toán không gian và nối ảnh, vui lòng chờ trong giây lát..."):
                         try:
                             file_bytes = file_pdf_da_ky.getvalue()
-                            lowest_y_mm = 0
+                            lowest_y_mm = 0.0
                             try:
                                 with pdfplumber.open(io.BytesIO(file_bytes)) as p_pdf:
                                     last_page = p_pdf.pages[-1]
                                     all_objs = last_page.chars + last_page.images + last_page.rects + last_page.curves
                                     if all_objs:
-                                        max_bottom_pt = max([obj['bottom'] for obj in all_objs if 'bottom' in obj], default=0)
+                                        max_bottom_pt = max([float(obj['bottom']) for obj in all_objs if 'bottom' in obj and obj['bottom'] is not None], default=0.0)
                                         lowest_y_mm = max_bottom_pt / 2.83465
                             except Exception as e:
                                 print("Lỗi quét không gian PDF:", e)
 
                             # Chỉ ghép cùng trang nếu còn dư ít nhất 110mm (12mm header + 75mm ảnh + lề)
-                            if 0 < lowest_y_mm < 100:
-                                start_y = lowest_y_mm + 12
+                            if 0.0 < lowest_y_mm < 100.0:
+                                start_y = lowest_y_mm + 12.0
                                 is_overlay = True
                             else:
-                                start_y = 12
+                                start_y = 12.0
                                 is_overlay = False
 
                             font_bold_path = get_roboto_font_path(
@@ -688,7 +750,7 @@ with tab_ocr_co:
 
                             pdf_imgs = FPDF(orientation="L", unit="mm", format="A4")
                             pdf_imgs.add_page()
-                            pdf_imgs.set_y(start_y)
+                            pdf_imgs.set_y(float(start_y))
 
                             if use_unicode:
                                 pdf_imgs.add_font("Roboto", style="B", fname=font_bold_path)
@@ -705,36 +767,31 @@ with tab_ocr_co:
                             for row_idx, pair in enumerate(img_pairs):
                                 row_imgs_info = []
                                 for idx_in_pair, img_file in enumerate(pair):
+                                    img_file.seek(0)
                                     eb_img = ImageOps.exif_transpose(Image.open(img_file)).convert('RGB')
                                     eb_path = os.path.join(temp_dir, f"temp_evidence_bs_{row_idx}_{idx_in_pair}.png")
                                     eb_img.save(eb_path, format="PNG", optimize=True)
 
-                                    w_img_px, h_img_px = eb_img.size
-                                    render_w = 125.0
-                                    render_h = (h_img_px / w_img_px) * render_w
-                                    if render_h > 75:
-                                        render_h = 75.0
-                                        render_w = (w_img_px / h_img_px) * render_h
-
+                                    render_w, render_h = tinh_kich_thuoc_anh_pdf(eb_img, max_w=125.0, max_h=75.0)
                                     row_imgs_info.append({'path': eb_path, 'w': render_w, 'h': render_h})
 
-                                max_row_h = max(item['h'] for item in row_imgs_info)
+                                max_row_h = max(float(item['h']) for item in row_imgs_info)
 
-                                if pdf_imgs.get_y() + max_row_h + 6 > 195:
+                                if float(pdf_imgs.get_y()) + max_row_h + 6.0 > 195.0:
                                     pdf_imgs.add_page()
 
-                                current_y = pdf_imgs.get_y() + 2
+                                current_y = float(pdf_imgs.get_y()) + 2.0
                                 x_positions = [15.0, 148.0]
                                 for col_idx, item in enumerate(row_imgs_info):
-                                    x_pos = x_positions[col_idx]
-                                    pdf_imgs.image(item['path'], x=x_pos, y=current_y, w=item['w'], h=item['h'])
+                                    x_pos = float(x_positions[col_idx])
+                                    pdf_imgs.image(item['path'], x=x_pos, y=current_y, w=float(item['w']), h=float(item['h']))
                                     try:
                                         if os.path.exists(item['path']):
                                             os.remove(item['path'])
                                     except Exception:
                                         pass
 
-                                pdf_imgs.set_y(current_y + max_row_h + 5)
+                                pdf_imgs.set_y(current_y + max_row_h + 5.0)
 
                             imgs_pdf_buffer = io.BytesIO(pdf_imgs.output())
 
@@ -1004,40 +1061,35 @@ with tab_ocr_co:
                                     row_imgs_info = []
                                     for idx_in_pair, img_file in enumerate(pair):
                                         global_idx = row_idx * 2 + idx_in_pair
+                                        img_file.seek(0)
                                         eb_img = ImageOps.exif_transpose(Image.open(img_file)).convert('RGB')
                                         eb_path = os.path.join(tempfile.gettempdir(), f"temp_evidence_co_{global_idx}.png")
                                         eb_img.save(eb_path, format="PNG", optimize=True)
 
-                                        w_img_px, h_img_px = eb_img.size
-                                        render_w = 125.0
-                                        render_h = (h_img_px / w_img_px) * render_w
-                                        if render_h > 75:
-                                            render_h = 75.0
-                                            render_w = (w_img_px / h_img_px) * render_h
-
+                                        render_w, render_h = tinh_kich_thuoc_anh_pdf(eb_img, max_w=125.0, max_h=75.0)
                                         row_imgs_info.append({'path': eb_path, 'w': render_w, 'h': render_h})
 
-                                    max_row_h = max(item['h'] for item in row_imgs_info)
-                                    if pdf.get_y() + max_row_h + 6 > 195:
+                                    max_row_h = max(float(item['h']) for item in row_imgs_info)
+                                    if float(pdf.get_y()) + max_row_h + 6.0 > 195.0:
                                         pdf.add_page()
 
-                                    start_y = pdf.get_y() + 2
+                                    start_y = float(pdf.get_y()) + 2.0
                                     x_positions = [15.0, 148.0]
                                     for col_idx, item in enumerate(row_imgs_info):
-                                        x_pos = x_positions[col_idx]
-                                        pdf.image(item['path'], x=x_pos, y=start_y, w=item['w'], h=item['h'])
+                                        x_pos = float(x_positions[col_idx])
+                                        pdf.image(item['path'], x=x_pos, y=start_y, w=float(item['w']), h=float(item['h']))
                                         try:
                                             if os.path.exists(item['path']):
                                                 os.remove(item['path'])
                                         except Exception:
                                             pass
 
-                                    pdf.set_y(start_y + max_row_h + 5)
+                                    pdf.set_y(start_y + max_row_h + 5.0)
                             except Exception as e_img:
                                 print(f"Lỗi chèn ảnh bằng chứng: {e_img}")
 
                         # Nếu phần bảng/ảnh gần kín trang, tự động chuyển cụm Xác nhận & Chữ ký sang trang mới
-                        if pdf.get_y() + 55 > 195:
+                        if float(pdf.get_y()) + 55.0 > 195.0:
                             pdf.add_page()
                         else:
                             pdf.ln(4)
@@ -1060,10 +1112,10 @@ with tab_ocr_co:
 
                         img_temp_path = os.path.join(tempfile.gettempdir(), "temp_signature.png")
                         img_rgb.save(img_temp_path, format="PNG")
-                        current_y = pdf.get_y() + 2
+                        current_y = float(pdf.get_y()) + 2.0
                         sig_w = 50.0
-                        sig_h = min(22.0, (img_rgb.height / max(1, img_rgb.width)) * sig_w)
-                        pdf.image(img_temp_path, x=188, y=current_y, w=sig_w, h=sig_h)
+                        sig_h = min(22.0, (float(img_rgb.height) / max(1.0, float(img_rgb.width))) * sig_w)
+                        pdf.image(img_temp_path, x=188.0, y=current_y, w=sig_w, h=sig_h)
 
                         try:
                             if os.path.exists(img_temp_path):
@@ -1071,7 +1123,7 @@ with tab_ocr_co:
                         except Exception:
                             pass
 
-                        pdf.ln(sig_h + 4)
+                        pdf.ln(sig_h + 4.0)
                         pdf.set_font(font_family, style="B", size=11)
                         pdf.cell(135, 6, "", align="C")
                         pdf.cell(135, 6, safe_pdf_text(ten_dai_ly, use_unicode_font), align="C", new_x="LMARGIN", new_y="NEXT")
