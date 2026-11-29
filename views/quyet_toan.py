@@ -378,7 +378,7 @@ def tra_cuu_bang_gia_tu_dong(
 
 
 # =========================================================================
-# ĐỘNG CƠ LUẬT TÍNH PHỤ PHÍ (RULE ENGINE) - DÙNG CHUNG CHO TAB 1 & TAB 3
+# ĐỘNG CƠ LUẬT TÍNH PHỤ PHÍ (RULE ENGINE) - DÙNG CHUNG CHO TAB 1, 2 & 3
 # =========================================================================
 def rule_engine_calc(kh_id, tai_trong_xe_tan, doanh_thu, facts, db_instance=None):
     tong_tien_tu_dong = 0.0
@@ -388,6 +388,8 @@ def rule_engine_calc(kh_id, tai_trong_xe_tan, doanh_thu, facts, db_instance=None
 
     if tai_trong_xe_tan >= 50:
         tai_trong_xe_tan = tai_trong_xe_tan / 1000.0
+
+    is_huy = bool(facts.get("is_huy_chuyen"))
 
     def tinh_tien_goc(gia_niem_yet, loai_chuoi, doanh_thu_chuyen):
         loai_str = str(loai_chuoi).strip().lower()
@@ -462,11 +464,11 @@ def rule_engine_calc(kh_id, tai_trong_xe_tan, doanh_thu, facts, db_instance=None
 
                         elif ldk == "boc_xep" and facts.get("is_boc_xep") and is_tt_ok:
                             tien_item = tinh_tien_goc(gia, loai, doanh_thu)
-                            ly_do = f"Bốc xếp {tai_trong_xe_tan}T"
+                            ly_do = f"Bốc xếp {tai_trong_xe_tan:g}T"
 
-                        elif ldk == "ve_khuya" and facts.get("is_ve_khuya") and is_tt_ok:
+                        elif ldk == "ve_khuya" and facts.get("is_ve_khuya") and not is_huy and is_tt_ok:
                             tien_item = tinh_tien_goc(gia, loai, doanh_thu)
-                            ly_do = f"Về khuya {tai_trong_xe_tan}T"
+                            ly_do = f"Về khuya {tai_trong_xe_tan:g}T"
 
                         elif ldk in ["nang_ha_cont", "phi_qua_cang"] and facts.get("cang_nang_ha"):
                             cang_dk = str(dk.get("cang", "")).strip().lower()
@@ -475,7 +477,7 @@ def rule_engine_calc(kh_id, tai_trong_xe_tan, doanh_thu, facts, db_instance=None
                                 tien_item = tinh_tien_goc(gia, loai, doanh_thu)
                                 ly_do = f"Qua cảng/Nâng hạ {dk.get('cang')}"
 
-                        elif ldk == "phu_thu_chu_nhat" and facts.get("is_chu_nhat"):
+                        elif ldk == "phu_thu_chu_nhat" and facts.get("is_chu_nhat") and not is_huy and is_tt_ok:
                             tien_item = tinh_tien_goc(gia, loai, doanh_thu)
                             ly_do = "Phụ thu Chủ Nhật"
 
@@ -508,32 +510,32 @@ def rule_engine_calc(kh_id, tai_trong_xe_tan, doanh_thu, facts, db_instance=None
                                 tien_item = tinh_tien_goc(gia, loai, doanh_thu)
                                 ly_do = f"{facts.get('loai_cont_rong_text', 'Xử lý Cont rỗng')}"
 
-                        elif ldk == "neo_xe_tai" and facts.get("so_ngay_neo_xe", 0) > 0:
+                        elif ldk == "neo_xe_tai" and facts.get("so_ngay_neo_xe", 0) > 0 and is_tt_ok:
                             so_ngay = facts["so_ngay_neo_xe"]
                             tien_item = tinh_tien_goc(gia, loai, doanh_thu) * so_ngay
-                            ly_do = f"Neo Xe tải {so_ngay} ngày"
+                            ly_do = f"Neo Xe tải {so_ngay:g} ngày"
 
-                        elif ldk == "neo_xe_tai_nha_may" and facts.get("so_ngay_neo_xe_nha_may", 0) > 0:
+                        elif ldk == "neo_xe_tai_nha_may" and facts.get("so_ngay_neo_xe_nha_may", 0) > 0 and is_tt_ok:
                             so_ngay = facts["so_ngay_neo_xe_nha_may"]
                             tien_item = tinh_tien_goc(gia, loai, doanh_thu) * so_ngay
-                            ly_do = f"Neo Xe tải Nhà máy {so_ngay} ngày"
+                            ly_do = f"Neo Xe tải Nhà máy {so_ngay:g} ngày"
 
-                        elif ldk == "neo_cont" and facts.get("so_ngay_neo_cont", 0) > 0:
+                        elif ldk == "neo_cont" and facts.get("so_ngay_neo_cont", 0) > 0 and is_tt_ok:
                             so_ngay = facts["so_ngay_neo_cont"]
                             chieu_dk = str(dk.get("chieu", "")).strip().lower()
                             chieu_fact = str(facts.get("chieu_cont", "")).strip().lower()
                             if not chieu_dk or chieu_dk == chieu_fact:
                                 tien_item = tinh_tien_goc(gia, loai, doanh_thu) * so_ngay
-                                ly_do = f"Neo Container {so_ngay} ngày"
+                                ly_do = f"Neo Container {so_ngay:g} ngày"
                                 if chieu_dk:
                                     ly_do += f" (Chiều {chieu_fact.title()})"
                                     ldk_key = f"{ldk}_{chieu_fact}"
 
-                        elif ldk == "huy_chuyen" and facts.get("is_huy_chuyen"):
+                        elif ldk == "huy_chuyen" and is_huy and is_tt_ok:
                             tien_item = tinh_tien_goc(gia, loai, doanh_thu)
                             ly_do = "Hủy chuyến"
 
-                        elif ldk == "qua_tai_cont" and facts.get("is_overload_cont"):
+                        elif ldk == "qua_tai_cont" and facts.get("is_overload_cont") and is_tt_ok:
                             tien_item = tinh_tien_goc(gia, loai, doanh_thu)
                             ly_do = "Quá tải cont"
 
@@ -555,11 +557,11 @@ def rule_engine_calc(kh_id, tai_trong_xe_tan, doanh_thu, facts, db_instance=None
                     if ("neo xe tải nhà máy" in tl or "neo xe tai nha may" in tl) and facts.get("so_ngay_neo_xe_nha_may", 0) > 0:
                         so_ngay = facts["so_ngay_neo_xe_nha_may"]
                         tien_item = tinh_tien_goc(gia, loai, doanh_thu) * so_ngay
-                        ly_do = f"Neo Xe tải Nhà máy {so_ngay} ngày"
+                        ly_do = f"Neo Xe tải Nhà máy {so_ngay:g} ngày"
                     elif ("neo xe tải" in tl or "neo xe tai" in tl) and facts.get("so_ngay_neo_xe", 0) > 0:
                         so_ngay = facts["so_ngay_neo_xe"]
                         tien_item = tinh_tien_goc(gia, loai, doanh_thu) * so_ngay
-                        ly_do = f"Neo Xe tải {so_ngay} ngày"
+                        ly_do = f"Neo Xe tải {so_ngay:g} ngày"
                     elif "neo cont" in tl and facts.get("so_ngay_neo_cont", 0) > 0:
                         so_ngay = facts["so_ngay_neo_cont"]
                         chieu_fact = str(facts.get("chieu_cont", "")).strip().lower()
@@ -570,17 +572,17 @@ def rule_engine_calc(kh_id, tai_trong_xe_tan, doanh_thu, facts, db_instance=None
                             is_match = False
                         if is_match:
                             tien_item = tinh_tien_goc(gia, loai, doanh_thu) * so_ngay
-                            ly_do = f"Neo Container {so_ngay} ngày"
+                            ly_do = f"Neo Container {so_ngay:g} ngày"
                             if chieu_fact:
                                 ly_do += f" (Chiều {chieu_fact.title()})"
                                 ldk_key = f"text_match_neocont_{chieu_fact}"
-                    elif facts.get("is_huy_chuyen") and ("huỷ" in tl or "hủy" in tl):
+                    elif is_huy and ("huỷ" in tl or "hủy" in tl):
                         tien_item = tinh_tien_goc(gia, loai, doanh_thu)
                         ly_do = "Hủy chuyến"
                     elif facts.get("is_xe_may_cong_kenh") and ("cồng kềnh" in tl or "cong kenh" in tl or "hàng nặng" in tl):
                         tien_item = tinh_tien_goc(gia, loai, doanh_thu)
                         ly_do = "Xe máy chở cồng kềnh/nặng"
-                    elif facts.get("is_chu_nhat") and ("chủ nhật" in tl or "chu nhat" in tl):
+                    elif facts.get("is_chu_nhat") and not is_huy and ("chủ nhật" in tl or "chu nhat" in tl):
                         tien_item = tinh_tien_goc(gia, loai, doanh_thu)
                         ly_do = "Phụ thu Chủ Nhật"
                     elif facts.get("is_lay_seal_som") and ("seal sớm" in tl or "seal som" in tl or "trước 1 ngày" in tl):
@@ -645,6 +647,8 @@ def tinh_phu_cap_tai_xe(db_instance, xe_id, danh_sach_tieu_chi_id):
         if not isinstance(df_xe, pd.DataFrame) or df_xe.empty:
             return 0.0, ""
         tai_trong = float(df_xe.iloc[0]["tai_trong_thiet_ke"] or 0)
+        if tai_trong >= 50:
+            tai_trong = tai_trong / 1000.0
 
         df_khung = get_cached_master_data(
             "SELECT id FROM dm_tai_trong_phu_cap WHERE tai_trong_min <= %s AND tai_trong_max >= %s ORDER BY tai_trong_min ASC LIMIT 1",
@@ -727,6 +731,18 @@ def loc_tieu_chi_phu_cap_tu_dong(kc_auto: float, lo_trinh: str, is_hang_ve: bool
     return auto_tc_ids
 
 
+def _resolve_khach_hang_id(kh_id_raw, ten_kh):
+    kh_id = int(float(kh_id_raw)) if pd.notna(kh_id_raw) and str(kh_id_raw).strip() != "" else None
+    if not kh_id and pd.notna(ten_kh) and str(ten_kh).strip():
+        df_find_kh = get_cached_master_data(
+            "SELECT id FROM khach_hang WHERE ten_khach_hang LIKE %s LIMIT 1",
+            (f"%{str(ten_kh).strip()}%",),
+        )
+        if isinstance(df_find_kh, pd.DataFrame) and not df_find_kh.empty:
+            kh_id = int(df_find_kh.iloc[0]["id"])
+    return kh_id
+
+
 # ==========================================
 # TAB 1: QUYẾT TOÁN ĐƠN CHUYẾN
 # ==========================================
@@ -758,7 +774,12 @@ with tab1:
                     LEFT JOIN chuyen_di_tai_xe ctx ON cd.id = ctx.chuyen_di_id AND ctx.loai_tai_xe = 'Tai_Chinh'
                     LEFT JOIN nhan_vien nv ON ctx.tai_xe_id = nv.id
                     WHERE cd.trang_thai_chuyen IN ('Tao_Moi', 'Dang_Di', 'Quyet_Toan')
-                        OR (cd.trang_thai_chuyen = 'Hoan_Thanh' AND (cd.doanh_thu IS NULL OR cd.doanh_thu <= 0) AND cd.chuyen_goc_id IS NULL)
+                        OR (
+                            cd.trang_thai_chuyen = 'Hoan_Thanh'
+                            AND (cd.doanh_thu IS NULL OR cd.doanh_thu <= 0)
+                            AND cd.chuyen_goc_id IS NULL
+                            AND COALESCE(cd.ghi_chu_quyet_toan, '') NOT LIKE '%KHÁCH HỦY CHUYẾN%'
+                        )
                         OR (cd.trang_thai_chuyen = 'Hoan_Thanh' AND cd.chuyen_goc_id IS NOT NULL AND cd.ghi_chu LIKE '%WAIT_QUYET_TOAN%')
                     ORDER BY cd.ngay_chuyen_di DESC
                 """
@@ -807,17 +828,7 @@ with tab1:
                         "Hệ thống sẽ tự động ép doanh thu về 0đ để tránh nhân đôi số liệu kế toán. Bạn chỉ cần cập nhật chi phí."
                     )
 
-                kh_id_raw = row_sel.get("khach_hang_id")
-                ten_kh_qt = row_sel.get("ten_khach_hang")
-                kh_id_qt = int(float(kh_id_raw)) if pd.notna(kh_id_raw) and str(kh_id_raw).strip() != "" else None
-
-                if not kh_id_qt and pd.notna(ten_kh_qt):
-                    df_find_kh = get_cached_master_data(
-                        "SELECT id FROM khach_hang WHERE ten_khach_hang LIKE %s LIMIT 1",
-                        (f"%{str(ten_kh_qt).strip()}%",),
-                    )
-                    if isinstance(df_find_kh, pd.DataFrame) and not df_find_kh.empty:
-                        kh_id_qt = int(df_find_kh.iloc[0]["id"])
+                kh_id_qt = _resolve_khach_hang_id(row_sel.get("khach_hang_id"), row_sel.get("ten_khach_hang"))
 
                 st.markdown("##### 📦 Khai báo Tính chất Hàng hóa & Container")
                 db_ghi_chu = str(row_sel.get("ghi_chu", ""))
@@ -981,7 +992,10 @@ with tab1:
                     f_boc = c_f5.checkbox("📦 Có bốc xếp")
                     f_overload_cont = c_f6.checkbox("🛂 Quá tải Cont")
                     f_xe_may_cong_kenh = c_f7.checkbox("🛵 Xe máy cồng kềnh")
-                    f_huy = c_f8.checkbox("❌ Khách Hủy chuyến")
+                    f_huy = c_f8.checkbox(
+                        "❌ Khách Hủy chuyến",
+                        help="Tick nếu khách hủy chuyến: Doanh thu chốt = 0đ, chỉ tính phụ phí hủy chuyến theo cấu hình khách hàng.",
+                    )
 
                     c_f9, c_f10, c_f11, c_f12 = st.columns(4)
                     f_seal = c_f9.checkbox("🔒 Lấy Seal sớm 1 ngày")
@@ -1050,9 +1064,12 @@ with tab1:
                         else:
                             try:
                                 st.toast("✅ Đang lưu số liệu bạn vui lòng đợi nha:")
+                                raw_dt_nhap = parse_money_input(doanh_thu_input)
+                                doanh_thu_goc = raw_dt_nhap if raw_dt_nhap > 0 else doanh_thu_hien_tai
+
                                 if is_chuyen_phu:
                                     doanh_thu_val = 0.0
-                                    doanh_thu_tinh_phi = doanh_thu_hien_tai
+                                    doanh_thu_tinh_phi = doanh_thu_goc
                                     if doanh_thu_tinh_phi == 0 and pd.notna(chuyen_goc_id_val):
                                         df_goc = db.execute_query(
                                             "SELECT doanh_thu FROM chuyen_di WHERE id = %s",
@@ -1060,10 +1077,12 @@ with tab1:
                                         )
                                         if isinstance(df_goc, pd.DataFrame) and not df_goc.empty:
                                             doanh_thu_tinh_phi = float(df_goc.iloc[0]["doanh_thu"] or 0.0)
+                                elif f_huy:
+                                    # Khách hủy chuyến: Doanh thu thực thu = 0đ, giữ cước gốc làm căn cứ tính phụ phí hủy (%)
+                                    doanh_thu_val = 0.0
+                                    doanh_thu_tinh_phi = doanh_thu_goc
                                 else:
-                                    doanh_thu_val = parse_money_input(doanh_thu_input)
-                                    if doanh_thu_val == 0 and doanh_thu_hien_tai > 0:
-                                        doanh_thu_val = doanh_thu_hien_tai
+                                    doanh_thu_val = doanh_thu_goc
                                     doanh_thu_tinh_phi = doanh_thu_val
 
                                 phi_khac_nhap_tay = parse_money_input(num_k)
@@ -1121,6 +1140,8 @@ with tab1:
                                 phi_khac_final = phi_khac_nhap_tay + tong_phi_ai
 
                                 gc_final = str(edit_gc).strip()
+                                if f_huy and "[KHÁCH HỦY CHUYẾN]" not in gc_final.upper():
+                                    gc_final = f"{gc_final} [KHÁCH HỦY CHUYẾN]".strip()
                                 if is_chuyen_phu and "[CHUYẾN PHỤ" not in gc_final:
                                     kg_hien_thi = f"{tt_xe_tan:g} Tấn" if tt_xe_tan > 0 else "0 Tấn"
                                     gc_final += f" [CHUYẾN PHỤ CỦA ĐƠN #{int(chuyen_goc_id_val)} - KL Book: {kg_hien_thi}]"
@@ -1147,7 +1168,7 @@ with tab1:
                                 }
 
                                 with st.spinner("⏳ Đang lưu hệ thống, kế toán vui lòng đợi..."):
-                                    if is_save_to_rc and doanh_thu_val > 0 and ddi_save and dden_save:
+                                    if is_save_to_rc and not f_huy and doanh_thu_val > 0 and ddi_save and dden_save:
                                         qc_moi = f"{tt_xe_tan:g}T"
                                         sql_insert_rc = """
                                             INSERT INTO rate_cards (khach_hang_id, diem_di, diem_den, phan_loai_phuong_tien, loai_xe_quy_cach, don_gia_cuoc, gia_chuyen_tiep_noi, is_hang_tra_ve)
@@ -1170,7 +1191,10 @@ with tab1:
                                         is_ok, msg = settle_trip_transaction(db.pool, data_dict_thu_cong, "Hoan_Thanh", cd_id)
 
                                 if is_ok:
-                                    st.toast("🎉 THÀNH CÔNG! Đã cập nhật và chốt chuyến đi!")
+                                    if f_huy:
+                                        st.toast(f"🚫 Khách hủy chuyến: Doanh thu = 0đ | Phụ phí hủy = {tong_phi_ai:,.0f}đ")
+                                    else:
+                                        st.toast("🎉 THÀNH CÔNG! Đã cập nhật và chốt chuyến đi!")
                                     if cache_key_cd in st.session_state:
                                         del st.session_state[cache_key_cd]
                                     st.session_state["reset_chuyen_form"] += 1
@@ -1264,10 +1288,15 @@ with tab2:
                 saved_obj = st.session_state["sqt_obj_val"]
 
                 base_query = """
-                    SELECT cd.id, cd.dia_diem_giao_nhan, cd.ten_khach_hang, cd.doanh_thu, cd.khoi_luong_kg,
+                    SELECT cd.id, cd.ngay_chuyen_di, cd.dia_diem_giao_nhan, cd.ten_khach_hang, cd.khach_hang_id,
+                        cd.xe_id, cd.doanh_thu, cd.khoi_luong_kg, cd.the_tich_cbm, cd.loai_hinh_xe,
                         cd.cong_chuyen, cd.is_thue_ngoai, cd.chi_phi_thue_ngoai, cd.hinh_thuc_thanh_toan_ngoai,
-                        cd.tien_them, cd.phi_hai_quan, cd.phi_boc_xep, cd.phi_khac, cd.ghi_chu_quyet_toan, cd.chuyen_goc_id
+                        cd.tien_them, cd.phi_hai_quan, cd.phi_boc_xep, cd.phi_khac, cd.ghi_chu_quyet_toan,
+                        cd.ghi_chu, cd.chuyen_goc_id, cd.is_ve_khuya, cd.is_hang_tra_ve,
+                        cd.is_gop_chuyen, cd.stt_chuyen_ghep,
+                        CAST(x.tai_trong_thiet_ke AS FLOAT) AS tai_trong, x.loai_xe, x.quy_cach_thung
                     FROM chuyen_di cd
+                    LEFT JOIN xe x ON cd.xe_id = x.id
                 """
 
                 if saved_type == "Theo Xe Nội Bộ":
@@ -1311,6 +1340,8 @@ with tab2:
                             trip_info = df_filtered.iloc[0]
                             is_thue_ngoai = bool(trip_info["is_thue_ngoai"])
                             is_chuyen_phu = pd.notna(trip_info.get("chuyen_goc_id"))
+                            gc_cu = "" if pd.isna(trip_info["ghi_chu_quyet_toan"]) else str(trip_info["ghi_chu_quyet_toan"])
+                            is_huy_hien_tai = "KHÁCH HỦY CHUYẾN" in gc_cu.upper()
 
                             def fmt_money(val):
                                 if pd.isna(val) or val == "":
@@ -1327,6 +1358,12 @@ with tab2:
                                 if is_chuyen_phu:
                                     st.warning(f"🔒 Chuyến đi này là CHUYẾN PHỤ của đơn hàng #{int(trip_info['chuyen_goc_id'])}. Hệ thống khóa cập nhật Doanh Thu.")
 
+                                edit_huy_chuyen = st.checkbox(
+                                    "❌ Khách Hủy chuyến (Doanh thu = 0đ, tính phụ phí hủy chuyến theo hợp đồng)",
+                                    value=is_huy_hien_tai,
+                                    key=f"huy_sqt_{chuyen_can_sua}",
+                                )
+
                                 if not is_thue_ngoai:
                                     c1, c2, c3 = st.columns(3)
                                     val_kl = float(trip_info["khoi_luong_kg"]) if pd.notna(trip_info["khoi_luong_kg"]) else 0.0
@@ -1340,7 +1377,7 @@ with tab2:
                                     )
                                     edit_doanh_thu_str = c2.text_input(
                                         "Doanh thu chuyến (VNĐ)",
-                                        value=fmt_money(trip_info["doanh_thu"]) if not is_chuyen_phu else "0",
+                                        value="0" if (is_chuyen_phu or is_huy_hien_tai) else fmt_money(trip_info["doanh_thu"]),
                                         placeholder="0",
                                         key=f"doanhthu_{chuyen_can_sua}",
                                         disabled=is_chuyen_phu,
@@ -1366,7 +1403,7 @@ with tab2:
                                     )
                                     edit_doanh_thu_str = c2.text_input(
                                         "Doanh thu chuyến (VNĐ)",
-                                        value=fmt_money(trip_info["doanh_thu"]) if not is_chuyen_phu else "0",
+                                        value="0" if (is_chuyen_phu or is_huy_hien_tai) else fmt_money(trip_info["doanh_thu"]),
                                         placeholder="0",
                                         key=f"doanhthu_{chuyen_can_sua}",
                                         disabled=is_chuyen_phu,
@@ -1401,11 +1438,62 @@ with tab2:
                                 edit_khac_str = c9.text_input("Phí khác (Luật, cầu đường...)", value=fmt_money(trip_info["phi_khac"]), placeholder="0")
                                 edit_ghi_chu = st.text_input(
                                     "Ghi chú quyết toán (Lý do sửa)",
-                                    value="" if pd.isna(trip_info["ghi_chu_quyet_toan"]) else str(trip_info["ghi_chu_quyet_toan"]),
+                                    value=gc_cu,
                                 )
 
                                 if st.form_submit_button("💾 Lưu sửa đổi quyết toán", type="primary"):
-                                    dt_final = 0.0 if is_chuyen_phu else parse_money_input(edit_doanh_thu_str)
+                                    phi_khac_val = parse_money_input(edit_khac_str)
+                                    gc_updated = str(edit_ghi_chu).strip()
+
+                                    if edit_huy_chuyen:
+                                        dt_final = 0.0
+                                        if "[KHÁCH HỦY CHUYẾN]" not in gc_updated.upper():
+                                            gc_updated = f"{gc_updated} [KHÁCH HỦY CHUYẾN]".strip()
+
+                                        # Nếu chuyến mới được chuyển sang trạng thái Hủy chuyến, tự động tính phụ phí hủy theo setup
+                                        if not is_huy_hien_tai:
+                                            kh_id_sqt = _resolve_khach_hang_id(trip_info.get("khach_hang_id"), trip_info.get("ten_khach_hang"))
+                                            kl_moi = float(edit_khoi_luong or 0.0)
+                                            tt_tan_sqt = (kl_moi / 1000.0) if kl_moi > 0 else 0.0
+                                            if tt_tan_sqt <= 0:
+                                                tt_xe_f = float(trip_info.get("tai_trong") or 99.0)
+                                                tt_tan_sqt = (tt_xe_f / 1000.0) if tt_xe_f >= 50 else tt_xe_f
+
+                                            dt_goc_sqt = parse_money_input(edit_doanh_thu_str)
+                                            if dt_goc_sqt <= 0:
+                                                dt_goc_sqt = float(trip_info.get("doanh_thu") or 0.0)
+                                            if dt_goc_sqt <= 0 and kh_id_sqt:
+                                                text_ctx_sqt = f"{trip_info.get('loai_hinh_xe', '')} {trip_info.get('loai_xe', '')} {trip_info.get('quy_cach_thung', '')} {trip_info.get('ghi_chu', '')}"
+                                                _, _, _, dt_goc_sqt, _ = tra_cuu_bang_gia_tu_dong(
+                                                    kh_id=kh_id_sqt,
+                                                    lo_trinh=str(trip_info.get("dia_diem_giao_nhan") or ""),
+                                                    tt_xe_tan=tt_tan_sqt,
+                                                    booked_cbm=float(trip_info.get("the_tich_cbm") or 0.0),
+                                                    is_hang_ve=bool(int(trip_info.get("is_hang_tra_ve") or 0)),
+                                                    is_bao_chuyen=False,
+                                                    loai_xe_bao="Xe Tải",
+                                                    loai_hang="Thường",
+                                                    loai_cont="Thường",
+                                                    is_ghep=int(trip_info.get("is_gop_chuyen") or 0),
+                                                    stt_ghep=int(trip_info.get("stt_chuyen_ghep") or 1),
+                                                    is_thue_ngoai=is_thue_ngoai,
+                                                    text_context=text_ctx_sqt,
+                                                )
+
+                                            tong_phi_huy, note_phi_huy = rule_engine_calc(
+                                                kh_id_sqt,
+                                                tt_tan_sqt,
+                                                dt_goc_sqt,
+                                                {"is_huy_chuyen": True},
+                                                db,
+                                            )
+                                            if tong_phi_huy > 0:
+                                                phi_khac_val += tong_phi_huy
+                                                gc_updated = f"{gc_updated} [AI: {', '.join(note_phi_huy)}]".strip()
+                                    else:
+                                        dt_final = 0.0 if is_chuyen_phu else parse_money_input(edit_doanh_thu_str)
+                                        gc_updated = re.sub(r"(?i)\s*\[KHÁCH HỦY CHUYẾN\]", "", gc_updated).strip()
+
                                     cong_chuyen_preserved = float(trip_info["cong_chuyen"] or 0.0)
                                     data_update = {
                                         "khoi_luong_kg": edit_khoi_luong or 0.0,
@@ -1416,8 +1504,8 @@ with tab2:
                                         "hinh_thuc_thanh_toan_ngoai": edit_thanh_toan_ngoai,
                                         "phi_hai_quan": parse_money_input(edit_hai_quan_str),
                                         "phi_boc_xep": parse_money_input(edit_boc_xep_str),
-                                        "phi_khac": parse_money_input(edit_khac_str),
-                                        "ghi_chu_quyet_toan": edit_ghi_chu,
+                                        "phi_khac": phi_khac_val,
+                                        "ghi_chu_quyet_toan": gc_updated,
                                     }
 
                                     is_ok, msg = update_trip_transaction(
@@ -1472,7 +1560,12 @@ with tab3:
                     LEFT JOIN chuyen_di_tai_xe ctx ON cd.id = ctx.chuyen_di_id AND ctx.loai_tai_xe = 'Tai_Chinh'
                     LEFT JOIN nhan_vien nv ON ctx.tai_xe_id = nv.id
                     WHERE cd.trang_thai_chuyen IN ('Tao_Moi', 'Dang_Di', 'Quyet_Toan')
-                        OR (cd.trang_thai_chuyen = 'Hoan_Thanh' AND (cd.doanh_thu IS NULL OR cd.doanh_thu <= 0) AND cd.chuyen_goc_id IS NULL)
+                        OR (
+                            cd.trang_thai_chuyen = 'Hoan_Thanh'
+                            AND (cd.doanh_thu IS NULL OR cd.doanh_thu <= 0)
+                            AND cd.chuyen_goc_id IS NULL
+                            AND COALESCE(cd.ghi_chu_quyet_toan, '') NOT LIKE '%KHÁCH HỦY CHUYẾN%'
+                        )
                         OR (cd.trang_thai_chuyen = 'Hoan_Thanh' AND cd.chuyen_goc_id IS NOT NULL AND cd.ghi_chu LIKE '%WAIT_QUYET_TOAN%')
                     ORDER BY cd.ngay_chuyen_di ASC
                 """
@@ -1604,8 +1697,8 @@ with tab3:
                     if isinstance(df_dm_pc, pd.DataFrame) and not df_dm_pc.empty:
                         df_dm_pc_export = df_dm_pc.copy()
                         df_dm_pc_export.columns = ["ID_PHU_CAP", "TEN_TIEU_CHI_COPPY_SANG_SHEET_1"]
-                        df_dm_pc_export.to_excel(writer, index=False, sheet_name="TỪ ĐIỂN PHỤ CẤP")
-                        worksheet2 = writer.sheets["TỪ ĐIỂN PHỤ CẤP"]
+                        df_dm_pc_export.to_excel(writer, index=False, sheet_name="TỪ ĐIN PHỤ CẤP")
+                        worksheet2 = writer.sheets["TỪ ĐIN PHỤ CẤP"]
                         for col_num, value in enumerate(df_dm_pc_export.columns.values):
                             worksheet2.write(0, col_num, value, header_format)
                         for row_num in range(len(df_dm_pc_export)):
@@ -1688,22 +1781,11 @@ with tab3:
                                     row_db = df_check.iloc[0]
                                     trang_thai = row_db["trang_thai_chuyen"]
                                     ten_khach_hang_db = str(row_db.get("ten_khach_hang", ""))
-
-                                    kh_id_raw = row_db.get("khach_hang_id")
-                                    kh_id = int(float(kh_id_raw)) if pd.notna(kh_id_raw) and str(kh_id_raw).strip() != "" else None
-                                    if not kh_id and pd.notna(ten_khach_hang_db) and ten_khach_hang_db.strip():
-                                        try:
-                                            df_find_kh = get_cached_master_data(
-                                                "SELECT id FROM khach_hang WHERE ten_khach_hang LIKE %s LIMIT 1",
-                                                (f"%{ten_khach_hang_db.strip()}%",),
-                                            )
-                                            if isinstance(df_find_kh, pd.DataFrame) and not df_find_kh.empty:
-                                                kh_id = int(df_find_kh.iloc[0]["id"])
-                                        except Exception:
-                                            pass
+                                    kh_id = _resolve_khach_hang_id(row_db.get("khach_hang_id"), ten_khach_hang_db)
 
                                     chuyen_goc_id_val = row_db.get("chuyen_goc_id")
                                     is_chuyen_phu = pd.notna(chuyen_goc_id_val)
+                                    is_huy_excel = parse_excel_bool(r.get("IS_HUY_CHUYEN"))
                                     ghi_chu_goc = str(r.get("GHI_CHU", "")).strip() if pd.notna(r.get("GHI_CHU")) else ""
                                     if ghi_chu_goc.lower() == "nan":
                                         ghi_chu_goc = ""
@@ -1716,6 +1798,7 @@ with tab3:
                                         trang_thai == "Hoan_Thanh"
                                         and float(row_db.get("doanh_thu", 0.0) or 0.0) > 0
                                         and not co_nhap_phu_cap_excel
+                                        and not is_huy_excel
                                     ):
                                         continue
 
@@ -1737,11 +1820,6 @@ with tab3:
                                     doanh_thu_chuyen = parse_money_input(r.get("DOANH_THU_CHUYEN"))
                                     if doanh_thu_chuyen == 0:
                                         doanh_thu_chuyen = doanh_thu_db
-
-                                    if is_chuyen_phu:
-                                        doanh_thu_chuyen = 0.0
-                                        kg_hien_thi = f"{tai_trong_so_sanh_tan:g} Tấn" if tai_trong_so_sanh_tan > 0 else "0 Tấn"
-                                        ghi_chu_goc = f"{ghi_chu_goc} [Lưu 0đ vì là chuyến phụ của #{int(chuyen_goc_id_val)} - KL Book: {kg_hien_thi}]".strip()
 
                                     is_hang_ve_excel = parse_excel_bool(r.get("IS_HANG_VE"))
                                     is_bao_excel = parse_excel_bool(r.get("IS_BAO_CHUYEN"))
@@ -1773,6 +1851,25 @@ with tab3:
                                         )
                                         if tong_cuoc > 0 and doanh_thu_chuyen == 0:
                                             doanh_thu_chuyen = tong_cuoc
+
+                                    # Giữ cước gốc làm căn cứ tính phụ phí hủy chuyến (nếu setup theo %)
+                                    doanh_thu_tinh_phi = doanh_thu_chuyen
+
+                                    if is_chuyen_phu:
+                                        doanh_thu_chuyen = 0.0
+                                        kg_hien_thi = f"{tai_trong_so_sanh_tan:g} Tấn" if tai_trong_so_sanh_tan > 0 else "0 Tấn"
+                                        ghi_chu_goc = f"{ghi_chu_goc} [Lưu 0đ vì là chuyến phụ của #{int(chuyen_goc_id_val)} - KL Book: {kg_hien_thi}]".strip()
+                                        if doanh_thu_tinh_phi == 0 and pd.notna(chuyen_goc_id_val):
+                                            df_goc = db.execute_query(
+                                                "SELECT doanh_thu FROM chuyen_di WHERE id = %s",
+                                                (int(chuyen_goc_id_val),),
+                                            )
+                                            if isinstance(df_goc, pd.DataFrame) and not df_goc.empty:
+                                                doanh_thu_tinh_phi = float(df_goc.iloc[0]["doanh_thu"] or 0.0)
+                                    elif is_huy_excel:
+                                        doanh_thu_chuyen = 0.0
+                                        if "[KHÁCH HỦY CHUYẾN]" not in ghi_chu_goc.upper():
+                                            ghi_chu_goc = f"{ghi_chu_goc} [KHÁCH HỦY CHUYẾN]".strip()
 
                                     ds_phu_cap_str = str(r.get("DS_PHU_CAP_TAI_XE", "")).strip()
                                     selected_tc_ids_excel = []
@@ -1806,7 +1903,7 @@ with tab3:
                                             f"(Kiểm tra tải trọng thiết kế của xe hoặc cấu hình tiền tiêu chí ID {selected_tc_ids_excel} trong Ma trận phụ cấp)."
                                         )
 
-                                    if doanh_thu_chuyen == 0 and not is_chuyen_phu and tien_phu_cap_tx == 0:
+                                    if doanh_thu_chuyen == 0 and not is_chuyen_phu and not is_huy_excel and tien_phu_cap_tx == 0:
                                         error_list.append(
                                             f"⚠️ Dòng {index + 2} (Mã {cid}): Không dò ra Doanh Thu (Khối lượng book {tai_trong_so_sanh_tan}T không khớp Rate Cards)."
                                         )
@@ -1834,7 +1931,7 @@ with tab3:
                                         "so_ngay_neo_xe": parse_money_input(r.get("SO_NGAY_NEO_XE")),
                                         "so_ngay_neo_xe_nha_may": parse_money_input(r.get("SO_NGAY_NEO_XE_NHA_MAY")),
                                         "so_ngay_neo_cont": parse_money_input(r.get("SO_NGAY_NEO_CONT")),
-                                        "is_huy_chuyen": parse_excel_bool(r.get("IS_HUY_CHUYEN")),
+                                        "is_huy_chuyen": is_huy_excel,
                                         "is_boc_xep": parse_excel_bool(r.get("IS_BOC_XEP")),
                                         "is_ve_khuya": parse_excel_bool(r.get("IS_VE_KHUYA")),
                                         "is_overload_cont": parse_excel_bool(r.get("IS_OVERLOAD_CONT")),
@@ -1849,17 +1946,6 @@ with tab3:
                                         "is_hang_tra_ve": is_hang_ve_excel,
                                         "is_chu_nhat": is_chu_nhat,
                                     }
-
-                                    doanh_thu_tinh_phi = doanh_thu_chuyen
-                                    if is_chuyen_phu:
-                                        doanh_thu_tinh_phi = parse_money_input(r.get("DOANH_THU_CHUYEN"))
-                                        if doanh_thu_tinh_phi == 0 and pd.notna(chuyen_goc_id_val):
-                                            df_goc = db.execute_query(
-                                                "SELECT doanh_thu FROM chuyen_di WHERE id = %s",
-                                                (int(chuyen_goc_id_val),),
-                                            )
-                                            if isinstance(df_goc, pd.DataFrame) and not df_goc.empty:
-                                                doanh_thu_tinh_phi = float(df_goc.iloc[0]["doanh_thu"] or 0.0)
 
                                     tong_phi_ai, chuoi_ghi_chu_ai = rule_engine_calc(kh_id, tai_trong_so_sanh_tan, doanh_thu_tinh_phi, facts, db)
 
@@ -1888,7 +1974,7 @@ with tab3:
                                         else float(row_db.get("cong_chuyen") or 0.0)
                                     )
 
-                                    if doanh_thu_chuyen > 0 or is_chuyen_phu or tien_phu_cap_tx > 0:
+                                    if doanh_thu_chuyen > 0 or is_chuyen_phu or is_huy_excel or tien_phu_cap_tx > 0:
                                         db_ghi_chu_goc = str(row_db.get("ghi_chu", ""))
                                         ghi_chu_sach = db_ghi_chu_goc.replace("WAIT_QUYET_TOAN", "").strip()
 
@@ -1994,7 +2080,8 @@ with tab4:
                         lambda x: re.sub(r"(?i)công ty tnhh\s*|cty tnhh\s*|công ty\s*", "", x).strip()
                     )
 
-                    df_loi = df_kq[(df_kq["Doanh Thu"] <= 0) & (df_kq["Chuyen_Goc_ID"].isna())]
+                    is_huy_series = df_kq["Ghi Chú"].fillna("").astype(str).str.contains("KHÁCH HỦY CHUYẾN", case=False, regex=False)
+                    df_loi = df_kq[(df_kq["Doanh Thu"] <= 0) & (df_kq["Chuyen_Goc_ID"].isna()) & (~is_huy_series)]
                     if not df_loi.empty:
                         st.error(f"🚨 PHÁT HIỆN {len(df_loi)} CHUYẾN ĐI ĐÃ QUYẾT TOÁN NHƯNG BỊ SÓT DOANH THU (0 VNĐ)!")
                         st.markdown("⚠️ Kế toán vui lòng copy **Mã Chuyến** bên dưới, sang tab **Sửa chuyến đi đã quyết toán** để cập nhật lại mức cước chuẩn:")
