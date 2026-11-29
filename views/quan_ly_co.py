@@ -762,6 +762,7 @@ with tab_ocr_co:
 
                             st.session_state["pdf_ready_opt3"] = final_buffer.getvalue()
                             st.session_state["ten_pdf_goc_opt3"] = file_pdf_da_ky.name
+                            st.session_state["show_opt3_pdf_preview"] = False
                             st.rerun()
 
                         except Exception as e:
@@ -774,23 +775,44 @@ with tab_ocr_co:
                 ten_khong_duoi = os.path.splitext(ten_goc)[0]
                 filename = f"{ten_khong_duoi}_Kem_Hinh.pdf"
 
-                col_btn1, col_btn2 = st.columns([1, 1])
+                col_btn1, col_btn2, col_btn3 = st.columns([2, 1, 1.3])
 
                 with col_btn1:
                     st.download_button(
-                        label="📥 BẤM VÀO ĐÂY ĐỂ TẢI FILE",
+                        label="📥 TẢI FILE PDF KÈM HÌNH VỀ MÁY / ĐIỆN THOẠI",
                         data=st.session_state["pdf_ready_opt3"],
                         file_name=filename,
-                        mime="application/pdf",
+                        mime="application/octet-stream",
                         type="primary",
                         use_container_width=True
                     )
 
                 with col_btn2:
-                    if st.button("🔄 Tiếp Tục: Chèn ảnh vào file khác", use_container_width=True):
+                    is_previewing_opt3 = st.session_state.get("show_opt3_pdf_preview", False)
+                    btn_preview_opt3_label = "❌ ĐÓNG XEM TRƯỚC" if is_previewing_opt3 else "👁️ XEM TRƯỚC PDF"
+                    if st.button(btn_preview_opt3_label, use_container_width=True, key="btn_toggle_preview_opt3_pdf"):
+                        st.session_state["show_opt3_pdf_preview"] = not is_previewing_opt3
+                        st.rerun()
+
+                with col_btn3:
+                    if st.button("🔄 Chèn ảnh file khác", use_container_width=True):
                         st.session_state["pdf_ready_opt3"] = None
+                        st.session_state["show_opt3_pdf_preview"] = False
                         st.session_state["reset_uploader_key"] += 1
                         st.rerun()
+
+                if st.session_state.get("show_opt3_pdf_preview", False):
+                    with st.container(border=True):
+                        st.markdown(f"**📄 Xem trước: {filename}**")
+                        try:
+                            with pdfplumber.open(io.BytesIO(st.session_state["pdf_ready_opt3"])) as pdf_prev_opt3:
+                                total_pages_opt3 = len(pdf_prev_opt3.pages)
+                                for p_idx, p_page in enumerate(pdf_prev_opt3.pages, start=1):
+                                    st.caption(f"Trang {p_idx}/{total_pages_opt3}")
+                                    page_img = p_page.to_image(resolution=150).original
+                                    st.image(page_img, use_container_width=True)
+                        except Exception as prev_err:
+                            st.warning(f"Không thể hiển thị bản xem trước: {prev_err}")
 
         # ==========================================
         # HIỂN THỊ LƯỚI DATA VÀ KHUNG KÝ (CHỈ DÀNH CHO OPTION 1 & 2)
