@@ -229,6 +229,351 @@ def lam_sach_anh_chu_ky(img_data):
 
 
 # ---------------------------------
+# --- GIẢI THUẬT SCAN ẢNH CHỨNG TỪ C/O SANG PDF A4 (CHUYỂN THỂ TỪ INDEX.HTML) ---
+def _fit_line_ransac_py(points, is_horizontal=True):
+    """Ước lượng đường biên giấy bằng RANSAC + bình phương tối thiểu (tương đương fitLineRansac)."""
+    if not points or len(points) < 10:
+        return None
+    n = len(points)
+    best_inliers = []
+    tol = 2.6
+    step = max(1, n // 60)
+
+    for i in range(0, n, step):
+        for j in range(i + step, n, step):
+            p1, p2 = points[i], points[j]
+            if is_horizontal:
+                dx = p2[0] - p1[0]
+                if abs(dx) < 12:
+                    continue
+                m = (p2[1] - p1[1]) / dx
+                if abs(m) > 0.35:
+                    continue
+                c = p1[1] - m * p1[0]
+                inliers = [p for p in points if abs(p[1] - (m * p[0] + c)) <= tol]
+            else:
+                dy = p2[1] - p1[1]
+                if abs(dy) < 12:
+                    continue
+                m = (p2[0] - p1[0]) / dy
+                if abs(m) > 0.35:
+                    continue
+                c = p1[0] - m * p1[1]
+                inliers = [p for p in points if abs(p[0] - (m * p[1] + c)) <= tol]
+            if len(inliers) > len(best_inliers):
+                best_inliers = inliers
+
+    pts = best_inliers if len(best_inliers) >= 6 else points
+    us = [p[0] if is_horizontal else p[1] for p in pts]
+    vs = [p[1] if is_horizontal else p[0] for p in pts]
+    count = len(pts)
+    sum_u = sum(us)
+    sum_v = sum(vs)
+    sum_uu = sum(u * u for u in us)
+    sum_uv = sum(u * v for u, v in zip(us, vs))
+    denom = count * sum_uu - sum_u * sum_u
+    if abs(denom) < 1e-6:
+        return (0.0, sum_v / count)
+    m = (count * sum_uv - sum_u * sum_v) / denom
+    if abs(m) > 0.35:
+        m = 0.0
+    c = (sum_v - m * sum_u) / count
+    return (m, c)
+
+
+def phat_hien_khung_a4_tu_anh(pil_img, crop_mode="auto"):
+    """
+    Nhận diện 4 góc tờ giấy A4 hoặc vùng chữ, bảo vệ nội dung không bị cắt lẹm
+    (tương đương detectDocumentQuadFromImage trong index.html).
+    Trả về tuple 4 điểm chuẩn hóa (tl, tr, br, bl) theo tỷ lệ [0..1].
+    """
+    import numpy as np
+    from collections import deque
+
+    full_quad = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+    if crop_mode == "full":
+        return full_quad
+
+    orig_w, orig_h = pil_img.size
+    max_side = 440
+    scale = min(1.0, max_side / max(1, max(orig_w, orig_h)))
+    W = max(40, int(round(orig_w * scale)))
+    H = max(40, int(round(orig_h * scale)))
+
+    small = pil_img.resize((W, H))
+    arr = np.asarray(small, dtype=np.float32)
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+
+    # Lấy mẫu vùng lõi trang giấy (35% - 65%)
+    y0_c, y1_c = int(H * 0.35), int(H * 0.65)
+    x0_c, x1_c = int(W * 0.35), int(W * 0.65)
+    core_mask = (lum[y0_c:y1_c, x0_c:x1_c] > 125) & (sat[y0_c:y1_c, x0_c:x1_c] < 45)
+    if np.any(core_mask):
+        core_l = lum[y0_c:y1_c, x0_c:x1_c][core_mask]
+        core_r = r[y0_c:y1_c, x0_c:x1_c][core_mask]
+        core_g = g[y0_c:y1_c, x0_c:x1_c][core_mask]
+        core_b = b[y0_c:y1_c, x0_c:x1_c][core_mask]
+        order = np.argsort(-core_l)
+        pick = order[int(len(order) * 0.25)]
+        ref_l, ref_r, ref_g, ref_b = float(core_l[pick]), float(core_r[pick]), float(core_g[pick]), float(core_b[pick])
+    else:
+        ref_l = ref_r = ref_g = ref_b = 215.0
+
+    # Đánh dấu mực in & dấu mộc để bảo vệ vùng nội dung
+    ink_mask = ((lum < ref_l - 48) | ((sat > 42) & (lum < ref_l - 15))).astype(np.uint8)
+    ink_mask[:2, :] = 0
+    ink_mask[-2:, :] = 0
+    ink_mask[:, :2] = 0
+    ink_mask[:, -2:] = 0
+
+    # Lọc điểm nhiễu cô lập (cần >= 3 pixel mực trong lân cận 5x5)
+    padded_ink = np.pad(ink_mask, 2, mode="constant")
+    neighbor_sum = sum(
+        padded_ink[dy:dy + H, dx:dx + W]
+        for dy in range(5) for dx in range(5)
+    )
+    valid_ink = (ink_mask == 1) & (neighbor_sum >= 3)
+
+    dilate_r = max(3, int(round(min(W, H) * 0.012)))
+    safe_content = np.zeros((H, W), dtype=bool)
+    ys_ink, xs_ink = np.where(valid_ink)
+    for y, x in zip(ys_ink, xs_ink):
+        safe_content[max(0, y - dilate_r):min(H, y + dilate_r + 1),
+                     max(0, x - dilate_r):min(W, x + dilate_r + 1)] = True
+
+    ys_safe, xs_safe = np.where(safe_content)
+    content_count = len(xs_safe)
+    if content_count > 50:
+        min_cx, max_cx = int(xs_safe.min()), int(xs_safe.max())
+        min_cy, max_cy = int(ys_safe.min()), int(ys_safe.max())
+    else:
+        min_cx, max_cx, min_cy, max_cy = 0, W - 1, 0, H - 1
+
+    if crop_mode == "content" and content_count > 50:
+        pad_x = int(round(W * 0.025))
+        pad_y = int(round(H * 0.02))
+        x0 = max(0, min_cx - pad_x) / W
+        y0 = max(0, min_cy - pad_y) / H
+        x1 = min(W, max_cx + pad_x) / W
+        y1 = min(H, max_cy + pad_y) / H
+        return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+
+    # Flood-fill nền xung quanh từ 4 cạnh ảnh
+    color_diff = np.maximum(np.maximum(np.abs(r - ref_r), np.abs(g - ref_g)), np.abs(b - ref_b))
+    is_paper = (lum >= ref_l - 52) & (sat <= 34) & (color_diff <= 46) & (np.abs(lum - ref_l) <= 55)
+
+    bg_mask = np.zeros((H, W), dtype=bool)
+    q = deque()
+    for x in range(W):
+        for y in (0, H - 1):
+            if not bg_mask[y, x] and not safe_content[y, x] and not is_paper[y, x]:
+                bg_mask[y, x] = True
+                q.append((x, y))
+    for y in range(H):
+        for x in (0, W - 1):
+            if not bg_mask[y, x] and not safe_content[y, x] and not is_paper[y, x]:
+                bg_mask[y, x] = True
+                q.append((x, y))
+
+    while q:
+        cx, cy = q.popleft()
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nx, ny = cx + dx, cy + dy
+            if 0 <= nx < W and 0 <= ny < H and not bg_mask[ny, nx] and not safe_content[ny, nx]:
+                ndiff = max(abs(float(r[ny, nx]) - float(r[cy, cx])),
+                            abs(float(g[ny, nx]) - float(g[cy, cx])),
+                            abs(float(b[ny, nx]) - float(b[cy, cx])))
+                if not is_paper[ny, nx] and ndiff <= 28:
+                    bg_mask[ny, nx] = True
+                    q.append((nx, ny))
+
+    top_pts, bot_pts, left_pts, right_pts = [], [], [], []
+    for x in range(int(W * 0.08), int(W * 0.92), 2):
+        non_bg = np.where(~bg_mask[:, x])[0]
+        if len(non_bg) > 0 and (non_bg[-1] - non_bg[0]) > H * 0.45:
+            top_pts.append((float(x), float(non_bg[0])))
+            bot_pts.append((float(x), float(non_bg[-1])))
+
+    for y in range(int(H * 0.08), int(H * 0.92), 2):
+        non_bg = np.where(~bg_mask[y, :])[0]
+        if len(non_bg) > 0 and (non_bg[-1] - non_bg[0]) > W * 0.45:
+            left_pts.append((float(non_bg[0]), float(y)))
+            right_pts.append((float(non_bg[-1]), float(y)))
+
+    top_l = _fit_line_ransac_py(top_pts, True)
+    bot_l = _fit_line_ransac_py(bot_pts, True)
+    left_l = _fit_line_ransac_py(left_pts, False)
+    right_l = _fit_line_ransac_py(right_pts, False)
+
+    if not (top_l and bot_l and left_l and right_l):
+        return full_quad
+
+    def _intersect(h_line, v_line):
+        denom = 1.0 - h_line[0] * v_line[0]
+        if abs(denom) < 1e-4:
+            return (v_line[1], h_line[1])
+        y = (h_line[0] * v_line[1] + h_line[1]) / denom
+        x = v_line[0] * y + v_line[1]
+        return (x, y)
+
+    tl_px = _intersect(top_l, left_l)
+    tr_px = _intersect(top_l, right_l)
+    br_px = _intersect(bot_l, right_l)
+    bl_px = _intersect(bot_l, left_l)
+
+    clamp01 = lambda v: max(0.0, min(1.0, float(v)))
+    pad_x, pad_y = 0.015, 0.015
+    tl = [clamp01(tl_px[0] / W - pad_x), clamp01(tl_px[1] / H - pad_y)]
+    tr = [clamp01(tr_px[0] / W + pad_x), clamp01(tr_px[1] / H - pad_y)]
+    br = [clamp01(br_px[0] / W + pad_x), clamp01(br_px[1] / H + pad_y)]
+    bl = [clamp01(bl_px[0] / W - pad_x), clamp01(bl_px[1] / H + pad_y)]
+
+    # Mở rộng khung nếu chạm sát vùng mực chữ
+    if content_count > 40:
+        min_sx = clamp01(min_cx / W - 0.02)
+        max_sx = clamp01(max_cx / W + 0.02)
+        min_sy = clamp01(min_cy / H - 0.018)
+        max_sy = clamp01(max_cy / H + 0.018)
+        tl[0] = min(tl[0], min_sx)
+        bl[0] = min(bl[0], min_sx)
+        tr[0] = max(tr[0], max_sx)
+        br[0] = max(br[0], max_sx)
+        tl[1] = min(tl[1], min_sy)
+        tr[1] = min(tr[1], min_sy)
+        bl[1] = max(bl[1], max_sy)
+        br[1] = max(br[1], max_sy)
+
+    # Kiểm tra tỷ lệ & góc hợp lệ của trang A4
+    import math
+    w_top = math.hypot(tr[0] - tl[0], tr[1] - tl[1])
+    w_bot = math.hypot(br[0] - bl[0], br[1] - bl[1])
+    h_left = math.hypot(bl[0] - tl[0], bl[1] - tl[1])
+    h_right = math.hypot(br[0] - tr[0], br[1] - tr[1])
+    if min(w_top, w_bot, h_left, h_right) < 0.35:
+        return full_quad
+
+    return (tuple(tl), tuple(tr), tuple(br), tuple(bl))
+
+
+def xu_ly_anh_scan_a4(pil_img, rotation_deg=0, filter_mode="magic", crop_mode="auto", max_side=2400):
+    """
+    Nắn phẳng 4 góc A4 (Perspective Transform), xoay và khử bóng đổ nền giấy
+    nhưng giữ nguyên mộc đỏ tươi & chữ xanh (tương đương buildProcessedScanCanvas).
+    """
+    import numpy as np
+    from PIL import Image, ImageOps, ImageFilter
+
+    img = ImageOps.exif_transpose(pil_img).convert("RGB")
+    orig_w, orig_h = img.size
+
+    quad = phat_hien_khung_a4_tu_anh(img, crop_mode=crop_mode)
+    tl, tr, br, bl = [(q[0] * orig_w, q[1] * orig_h) for q in quad]
+
+    import math
+    crop_w = max(20, int(round(max(math.hypot(tr[0] - tl[0], tr[1] - tl[1]),
+                                   math.hypot(br[0] - bl[0], br[1] - bl[1])))))
+    crop_h = max(20, int(round(max(math.hypot(bl[0] - tl[0], bl[1] - tl[1]),
+                                   math.hypot(br[0] - tr[0], br[1] - tr[1])))))
+
+    pre_scale = min(1.0, max_side / max(1, max(crop_w, crop_h)))
+    crop_w = max(20, int(round(crop_w * pre_scale)))
+    crop_h = max(20, int(round(crop_h * pre_scale)))
+
+    # Tính ma trận Perspective Transform 8 tham số từ (0,0)-(crop_w,crop_h) -> (tl, tr, br, bl)
+    dst_pts = [(0.0, 0.0), (float(crop_w), 0.0), (float(crop_w), float(crop_h)), (0.0, float(crop_h))]
+    src_pts = [tl, tr, br, bl]
+    matrix = []
+    for (x, y), (u, v) in zip(dst_pts, src_pts):
+        matrix.append([x, y, 1, 0, 0, 0, -u * x, -u * y])
+        matrix.append([0, 0, 0, x, y, 1, -v * x, -v * y])
+    A = np.array(matrix, dtype=np.float64)
+    B = np.array([coord for pt in src_pts for coord in pt], dtype=np.float64)
+    coeffs = np.linalg.solve(A, B)
+
+    warped = img.transform((crop_w, crop_h), Image.Transform.PERSPECTIVE, tuple(coeffs), resample=Image.Resampling.BICUBIC)
+
+    rot = int(rotation_deg) % 360
+    if rot != 0:
+        warped = warped.rotate(-rot, expand=True, fillcolor=(255, 255, 255))
+
+    if filter_mode == "original":
+        return warped
+
+    # Khử bóng đổ theo lưới nền cục bộ 32x44 (tương đương computeLocalPaperLumGrid)
+    arr = np.asarray(warped, dtype=np.float32)
+    H, W, _ = arr.shape
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+
+    grid_rows, grid_cols = 44, 32
+    small_lum = np.asarray(
+        Image.fromarray(np.clip(lum, 0, 255).astype(np.uint8)).resize((grid_cols * 4, grid_rows * 4)),
+        dtype=np.float32
+    )
+    blocks = small_lum.reshape(grid_rows, 4, grid_cols, 4).transpose(0, 2, 1, 3).reshape(grid_rows, grid_cols, 16)
+    p90_grid = np.maximum(130.0, np.percentile(blocks, 90, axis=2))
+    illum_map = np.asarray(
+        Image.fromarray(p90_grid.astype(np.uint8)).resize((W, H), resample=Image.Resampling.BILINEAR),
+        dtype=np.float32
+    )
+
+    gain = (250.0 if filter_mode == "bw" else 251.0) / np.maximum(105.0, illum_map)
+    r = np.minimum(255.0, r * gain)
+    g = np.minimum(255.0, g * gain)
+    b = np.minimum(255.0, b * gain)
+
+    if filter_mode == "bw":
+        gray = 0.299 * r + 0.587 * g + 0.114 * b
+        out = np.where(gray >= 212.0, 255.0,
+              np.where(gray <= 145.0, 0.0,
+                       np.power((gray - 145.0) / 67.0, 1.35) * 255.0))
+        res_img = Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="L").convert("RGB")
+        return res_img.filter(ImageFilter.UnsharpMask(radius=1.2, percent=135, threshold=4))
+
+    # Chế độ "magic": Giữ mộc đỏ tươi & chữ xanh, làm trắng nền giấy & sắc nét chữ đen
+    max_c = np.maximum(np.maximum(r, g), b)
+    min_c = np.minimum(np.minimum(r, g), b)
+    sat = max_c - min_c
+    red_excess = r - np.maximum(g, b)
+    blue_excess = b - np.maximum(r, g)
+
+    # 1. Tăng độ tươi mộc đỏ
+    red_mask = (red_excess > 22.0) & (r > 90.0)
+    boost = np.minimum(1.24, 1.08 + (red_excess / 255.0) * 0.25)
+    r = np.where(red_mask, np.minimum(255.0, r * boost + 10.0), r)
+    g = np.where(red_mask, np.maximum(0.0, g * 0.78 - 6.0), g)
+    b = np.where(red_mask, np.maximum(0.0, b * 0.78 - 6.0), b)
+
+    # 2. Vùng trung tính (nền giấy & chữ in kim/laser)
+    blue_mask = (blue_excess > 24.0) & (b > 85.0)
+    neutral_mask = (~red_mask) & (~blue_mask) & (sat <= 40.0)
+    lum_n = 0.299 * r + 0.587 * g + 0.114 * b
+
+    header_rows = np.zeros((H, W), dtype=bool)
+    header_rows[:int(H * 0.30), :] = True
+    hi_thresh = np.where(header_rows, 210.0, 218.0)
+    span = np.where(header_rows, 68.0, 76.0)
+
+    clean_lum = np.where(
+        lum_n >= hi_thresh,
+        255.0,
+        np.where(
+            lum_n <= 142.0,
+            np.maximum(0.0, lum_n * 0.62),
+            68.0 + np.power(np.clip((lum_n - 142.0) / span, 0.0, 1.0), 1.55) * 187.0
+        )
+    )
+
+    r = np.where(neutral_mask, clean_lum, r)
+    g = np.where(neutral_mask, clean_lum, g)
+    b = np.where(neutral_mask, clean_lum, b)
+
+    out_rgb = np.stack([r, g, b], axis=-1)
+    res_img = Image.fromarray(np.clip(out_rgb, 0, 255).astype(np.uint8), mode="RGB")
+    return res_img.filter(ImageFilter.UnsharpMask(radius=1.2, percent=140, threshold=4))
+####################################
 
 # 1. KIỂM TRA ĐĂNG NHẬP (Bắt buộc)
 if 'username' not in st.session_state or not st.session_state['username']:
@@ -258,8 +603,9 @@ if not st.session_state.get("co_page_toast_shown"):
     st.session_state["co_page_toast_shown"] = True
 st.divider()
 
-tab_ocr_co, = st.tabs([
-    "🤖 TRÍCH XUẤT C/O TẠO FILE GIAO ĐẠI LÝ"
+tab_ocr_co, tab_scan_co = st.tabs([
+    "🤖 TRÍCH XUẤT C/O TẠO FILE GIAO ĐẠI LÝ",
+    "📸 SCAN ẢNH C/O -> PDF & LỌC MÃ"
 ])
 
 
@@ -939,3 +1285,351 @@ with tab_ocr_co:
                 st.rerun()
 
     vung_trich_xuat_va_ky_nhan()
+
+# ==========================================
+# TAB SCAN ẢNH C/O -> TẠO PDF A4 (TẢI VỀ ĐIỆN THOẠI) & LỌC MÃ C/O
+# ==========================================
+with tab_scan_co:
+    st.markdown("#### 📸 Scan Ảnh Chứng Từ C/O Sang PDF A4 & Trích Xuất Mã C/O")
+    st.caption("Tự động nhận diện viền giấy A4, cắt bỏ nền thừa, giữ mộc đỏ tươi & chữ xanh, cho nút tải PDF trực tiếp về điện thoại và tự động trích xuất mã C/O.")
+
+    @st.fragment
+    def vung_scan_anh_tao_pdf():
+        from PIL import Image
+        from fpdf import FPDF
+        import pdfplumber
+
+        if "scan_rotations" not in st.session_state:
+            st.session_state["scan_rotations"] = {}
+        if "scan_reset_key" not in st.session_state:
+            st.session_state["scan_reset_key"] = 0
+
+        col_opt1, col_opt2, col_opt3, col_opt4 = st.columns([1.4, 1.4, 1.1, 1.3])
+        crop_mode_label = col_opt1.selectbox(
+            "Chế độ cắt bỏ nền thừa:",
+            [
+                "Tự động cắt gọn nền thừa (Trọn trang A4)",
+                "Cắt sát vùng chữ / bảng nội dung",
+                "Giữ nguyên toàn bộ khung ảnh gốc"
+            ],
+            index=0
+        )
+        crop_mode_map = {
+            "Tự động cắt gọn nền thừa (Trọn trang A4)": "auto",
+            "Cắt sát vùng chữ / bảng nội dung": "content",
+            "Giữ nguyên toàn bộ khung ảnh gốc": "full"
+        }
+        crop_mode = crop_mode_map[crop_mode_label]
+
+        filter_mode_label = col_opt2.selectbox(
+            "Chế độ xử lý màu Scan:",
+            [
+                "Scan Sắc Nét (Xóa bóng, mộc đỏ tươi)",
+                "Scan Trắng Đen (Độ nét cao)",
+                "Giữ Màu Ảnh Gốc"
+            ],
+            index=0
+        )
+        filter_mode_map = {
+            "Scan Sắc Nét (Xóa bóng, mộc đỏ tươi)": "magic",
+            "Scan Trắng Đen (Độ nét cao)": "bw",
+            "Giữ Màu Ảnh Gốc": "original"
+        }
+        filter_mode = filter_mode_map[filter_mode_label]
+
+        page_size_mode = col_opt3.selectbox(
+            "Khổ giấy PDF:",
+            ["A4 Tự động", "A4 Dọc", "A4 Ngang"],
+            index=0
+        )
+
+        default_pdf_name = f"CO_Scan_{datetime.date.today().strftime('%Y-%m-%d')}"
+        raw_pdf_name = col_opt4.text_input("Tên file PDF xuất ra:", value=default_pdf_name)
+
+        c_q1, c_q2, c_q3 = st.columns([1.2, 1.2, 1.6])
+        margin_mm = c_q1.selectbox("Canh lề trang PDF:", [0, 5, 10], format_func=lambda x: "Tràn lề (0 mm)" if x == 0 else f"Lề {x} mm", index=0)
+        quality_mode = c_q2.selectbox("Chất lượng ảnh:", ["Siêu nét 300 DPI", "Tiêu chuẩn", "Nén nhẹ gửi Zalo"], index=0)
+        auto_extract_co = c_q3.checkbox("Tự động trích xuất mã C/O sang lưới bên dưới sau khi tạo PDF", value=True)
+
+        max_side = 2500 if quality_mode == "Siêu nét 300 DPI" else (1850 if quality_mode == "Tiêu chuẩn" else 1400)
+        jpeg_quality = 92 if quality_mode == "Siêu nét 300 DPI" else (82 if quality_mode == "Tiêu chuẩn" else 72)
+
+        uploaded_scan_imgs = st.file_uploader(
+            "📷 Chọn hoặc chụp nhiều ảnh chứng từ C/O (JPG, PNG, WEBP)",
+            type=["jpg", "jpeg", "png", "webp"],
+            accept_multiple_files=True,
+            key=f"scan_img_uploader_{st.session_state['scan_reset_key']}"
+        )
+
+        if uploaded_scan_imgs:
+            c_act1, c_act2, c_act3 = st.columns([1.2, 1.2, 2.6])
+            if c_act1.button("🔄 Xoay tất cả +90°", use_container_width=True):
+                for idx in range(len(uploaded_scan_imgs)):
+                    k = f"rot_{idx}_{uploaded_scan_imgs[idx].name}"
+                    st.session_state["scan_rotations"][k] = (st.session_state["scan_rotations"].get(k, 0) + 90) % 360
+                st.rerun()
+
+            if c_act2.button("🗑️ Xóa chọn lại ảnh", use_container_width=True):
+                st.session_state["scan_rotations"] = {}
+                st.session_state["scan_pdf_ready_bytes"] = None
+                st.session_state["show_scan_pdf_preview"] = False
+                st.session_state["scan_reset_key"] += 1
+                st.rerun()
+
+            st.markdown(f"**📑 Danh sách {len(uploaded_scan_imgs)} trang ảnh đã nạp (bấm xoay từng trang nếu cần):**")
+            cols_per_row = 4
+            for row_start in range(0, len(uploaded_scan_imgs), cols_per_row):
+                row_files = uploaded_scan_imgs[row_start:row_start + cols_per_row]
+                grid_cols = st.columns(cols_per_row)
+                for offset, img_f in enumerate(row_files):
+                    idx = row_start + offset
+                    rot_key = f"rot_{idx}_{img_f.name}"
+                    cur_rot = st.session_state["scan_rotations"].get(rot_key, 0)
+                    with grid_cols[offset]:
+                        with st.container(border=True):
+                            st.caption(f"Trang {idx + 1} • Xoay: {cur_rot}°")
+                            img_f.seek(0)
+                            thumb = Image.open(img_f).convert("RGB")
+                            if cur_rot != 0:
+                                thumb = thumb.rotate(-cur_rot, expand=True)
+                            thumb.thumbnail((420, 560))
+                            st.image(thumb, use_container_width=True)
+                            b1, b2 = st.columns(2)
+                            if b1.button("↺ -90°", key=f"rot_l_{idx}_{st.session_state['scan_reset_key']}", use_container_width=True):
+                                st.session_state["scan_rotations"][rot_key] = (cur_rot - 90) % 360
+                                st.rerun()
+                            if b2.button("↻ +90°", key=f"rot_r_{idx}_{st.session_state['scan_reset_key']}", use_container_width=True):
+                                st.session_state["scan_rotations"][rot_key] = (cur_rot + 90) % 360
+                                st.rerun()
+
+            if st.button("🚀 TẠO FILE PDF SCAN & LỌC MÃ C/O", type="primary", use_container_width=True):
+                with st.spinner("⏳ Đang quét viền A4, khử bóng đổ, đóng gói PDF & trích xuất mã C/O..."):
+                    try:
+                        pdf = FPDF(unit="mm")
+                        pdf.set_auto_page_break(auto=False)
+                        temp_dir = tempfile.gettempdir()
+                        processed_pil_pages = []
+
+                        for idx, img_f in enumerate(uploaded_scan_imgs):
+                            img_f.seek(0)
+                            pil_raw = Image.open(img_f)
+                            rot_key = f"rot_{idx}_{img_f.name}"
+                            cur_rot = st.session_state["scan_rotations"].get(rot_key, 0)
+
+                            scanned_img = xu_ly_anh_scan_a4(
+                                pil_raw,
+                                rotation_deg=cur_rot,
+                                filter_mode=filter_mode,
+                                crop_mode=crop_mode,
+                                max_side=max_side
+                            )
+                            processed_pil_pages.append(scanned_img)
+
+                            w_px, h_px = scanned_img.size
+                            if page_size_mode == "A4 Dọc":
+                                orient = "P"
+                            elif page_size_mode == "A4 Ngang":
+                                orient = "L"
+                            else:
+                                orient = "L" if w_px > h_px else "P"
+
+                            pdf.add_page(orientation=orient, format="A4")
+                            page_w = 297.0 if orient == "L" else 210.0
+                            page_h = 210.0 if orient == "L" else 297.0
+                            avail_w = max(10.0, page_w - float(margin_mm) * 2.0)
+                            avail_h = max(10.0, page_h - float(margin_mm) * 2.0)
+
+                            scale = min(avail_w / float(w_px), avail_h / float(h_px))
+                            draw_w = float(w_px) * scale
+                            draw_h = float(h_px) * scale
+                            off_x = float(margin_mm) + (avail_w - draw_w) / 2.0
+                            off_y = float(margin_mm) + (avail_h - draw_h) / 2.0
+
+                            tmp_jpg = os.path.join(temp_dir, f"scan_co_page_{idx}_{int(time.time())}.jpg")
+                            scanned_img.save(tmp_jpg, format="JPEG", quality=jpeg_quality, optimize=True)
+                            pdf.image(tmp_jpg, x=off_x, y=off_y, w=draw_w, h=draw_h)
+                            try:
+                                if os.path.exists(tmp_jpg):
+                                    os.remove(tmp_jpg)
+                            except Exception:
+                                pass
+
+                        clean_name = (raw_pdf_name or default_pdf_name).strip()
+                        if not clean_name.lower().endswith(".pdf"):
+                            clean_name = f"{clean_name}.pdf"
+
+                        pdf_bytes = bytes(pdf.output())
+                        st.session_state["scan_pdf_ready_bytes"] = pdf_bytes
+                        st.session_state["scan_pdf_ready_name"] = clean_name
+                        st.session_state["show_scan_pdf_preview"] = False
+
+                        # Tự động trích xuất mã C/O từ các trang đã scan (nếu bật)
+                        if auto_extract_co:
+                            gemini_model = None
+                            api_key = None
+                            try:
+                                if "api_keys" in st.secrets and "gemini" in st.secrets["api_keys"]:
+                                    api_key = st.secrets["api_keys"]["gemini"]
+                                elif "GEMINI_API_KEY" in st.secrets:
+                                    api_key = st.secrets["GEMINI_API_KEY"]
+                            except Exception:
+                                pass
+                            if not api_key:
+                                api_key = os.getenv("GEMINI_API_KEY")
+
+                            if api_key:
+                                try:
+                                    import google.generativeai as genai
+                                    genai.configure(api_key=api_key)
+                                    gemini_model = genai.GenerativeModel("gemini-2.5-flash")
+                                except Exception:
+                                    gemini_model = None
+
+                            pattern = r'([A-Z0-9.\-\s]{0,20})(\d{2})\s*[-/|17lI\.]\s*(\d{2})\s*[-/|17lI\.]\s*([0-9A-Z\s]{5,15})'
+                            extracted_list = []
+
+                            for p_img in processed_pil_pages:
+                                co_number = "Không nhận diện được"
+                                if gemini_model is not None:
+                                    try:
+                                        w_p, h_p = p_img.size
+                                        crop_header = p_img.crop((int(w_p * 0.35), 0, w_p, int(h_p * 0.35)))
+                                        prompt = (
+                                            "Hãy tìm và trích xuất duy nhất dòng chứa mã số C/O (Certificate of Origin) trong hình ảnh. "
+                                            "Mã này thường có chứa số tham chiếu, mã quốc gia hoặc ngày tháng (ví dụ: VN-... hoặc VN.IN...). "
+                                            "Chỉ trả về chuỗi mã số đó, tuyệt đối không trích xuất văn bản khác và không giải thích thêm."
+                                        )
+                                        resp = gemini_model.generate_content([prompt, crop_header])
+                                        text_ai = (resp.text or "").upper()
+                                        match = re.search(pattern, text_ai)
+                                        if match:
+                                            prefix_raw, dd, mm, raw_suffix = match.group(1), match.group(2), match.group(3), match.group(4)
+                                            num_clean = re.sub(r'\s+', '', raw_suffix).replace('O', '0')
+                                            m_strict = re.match(r'^(\d{5,8})([A-Z]?)', num_clean)
+                                            if m_strict:
+                                                digits = m_strict.group(1)
+                                                letter = m_strict.group(2)
+                                                if len(digits) >= 7 and digits[6] == '8':
+                                                    digits, letter = digits[:6], 'B'
+                                                elif len(digits) > 6:
+                                                    digits = digits[:6]
+                                                if letter != 'B':
+                                                    letter = ''
+                                                num_clean = digits + letter
+
+                                            suffix_clean = f"{dd}/{mm}/{num_clean}"
+                                            use_dot_prefix = "VN.IN" in prefix_raw.upper()
+                                            prefix_clean = re.sub(r'[\s.\-]', '', prefix_raw)
+                                            for noise in ['EUR1', 'EUR', 'NO', 'NUM']:
+                                                prefix_clean = prefix_clean.replace(noise, '')
+
+                                            country = "??"
+                                            for c in ['DE', 'NL', 'SE', 'UK', 'KZ', 'K2', 'K7', 'IN', 'CN', 'KR', 'JP', 'AU', 'NZ']:
+                                                if c in prefix_clean:
+                                                    country = c.replace('K2', 'KZ').replace('K7', 'KZ')
+                                                    break
+                                            if country == "??" and len(prefix_clean) >= 2:
+                                                country = prefix_clean[-2:]
+                                            if country == "??" and prefix_clean.endswith('E'):
+                                                country = 'DE'
+
+                                            if country == "IN" and use_dot_prefix:
+                                                co_number = f"VN.IN {suffix_clean}"
+                                            elif country != "??":
+                                                co_number = f"VN-{country} {suffix_clean}"
+                                            else:
+                                                co_number = f"VN-?? {suffix_clean}"
+                                    except Exception as ocr_err:
+                                        print(f"Lỗi OCR ảnh scan: {ocr_err}")
+
+                                extracted_list.append({
+                                    "STT": len(extracted_list) + 1,
+                                    "SỐ C/O BẢN GỐC": co_number,
+                                    "KÝ NHẬN": "",
+                                    "NGÀY NHẬN": ""
+                                })
+
+                            if extracted_list:
+                                st.session_state["scan_extracted_co_df"] = pd.DataFrame(extracted_list)
+
+                        st.rerun()
+                    except Exception as scan_err:
+                        st.error(f"❌ Lỗi xử lý ảnh scan sang PDF: {scan_err}")
+
+        # --- HIỂN THỊ NÚT TẢI FILE PDF SCAN VỀ ĐIỆN THOẠI (application/octet-stream) & XEM TRƯỚC ---
+        if st.session_state.get("scan_pdf_ready_bytes"):
+            ready_name = st.session_state.get("scan_pdf_ready_name", "CO_Scan.pdf")
+            st.success(f"✅ File PDF Scan đã sẵn sàng: **{ready_name}**")
+
+            col_dl_scan, col_prev_scan = st.columns([2, 1])
+            with col_dl_scan:
+                st.download_button(
+                    label="📥 TẢI FILE PDF SCAN VỀ ĐIỆN THOẠI / MÁY (.PDF)",
+                    data=st.session_state["scan_pdf_ready_bytes"],
+                    file_name=ready_name,
+                    mime="application/octet-stream",
+                    type="primary",
+                    use_container_width=True,
+                    key="btn_download_scan_pdf_octet"
+                )
+            with col_prev_scan:
+                is_prev_scan = st.session_state.get("show_scan_pdf_preview", False)
+                lbl_prev_scan = "❌ ĐÓNG XEM TRƯỚC" if is_prev_scan else "👁️ XEM TRƯỚC PDF"
+                if st.button(lbl_prev_scan, use_container_width=True, key="btn_toggle_preview_scan_pdf"):
+                    st.session_state["show_scan_pdf_preview"] = not is_prev_scan
+                    st.rerun()
+
+            if st.session_state.get("show_scan_pdf_preview", False):
+                with st.container(border=True):
+                    st.markdown(f"**📄 Xem trước file scan: {ready_name}**")
+                    try:
+                        with pdfplumber.open(io.BytesIO(st.session_state["scan_pdf_ready_bytes"])) as pdf_prev_s:
+                            total_p = len(pdf_prev_s.pages)
+                            for p_i, p_pg in enumerate(pdf_prev_s.pages, start=1):
+                                st.caption(f"Trang {p_i}/{total_p}")
+                                st.image(p_pg.to_image(resolution=140).original, use_container_width=True)
+                    except Exception as e_prev:
+                        st.warning(f"Không thể hiển thị xem trước: {e_prev}")
+
+        # --- BẢNG MÃ C/O TRÍCH XUẤT TỪ ẢNH SCAN & XUẤT EXCEL / ĐẨY SANG KÝ NHẬN ---
+        if isinstance(st.session_state.get("scan_extracted_co_df"), pd.DataFrame) and not st.session_state["scan_extracted_co_df"].empty:
+            st.divider()
+            st.markdown("##### 📋 Danh sách Mã C/O trích xuất từ ảnh Scan")
+            edited_scan_df = st.data_editor(
+                st.session_state["scan_extracted_co_df"],
+                use_container_width=True,
+                num_rows="dynamic",
+                disabled=["STT"],
+                key="scan_co_data_editor"
+            )
+            clean_scan_df = edited_scan_df[
+                edited_scan_df["SỐ C/O BẢN GỐC"].notna()
+                & (edited_scan_df["SỐ C/O BẢN GỐC"].astype(str).str.strip() != "")
+            ].reset_index(drop=True)
+            clean_scan_df["STT"] = range(1, len(clean_scan_df) + 1)
+
+            c_ex1, c_ex2 = st.columns(2)
+            excel_scan_buf = io.BytesIO()
+            with pd.ExcelWriter(excel_scan_buf, engine="xlsxwriter") as writer:
+                clean_scan_df.to_excel(writer, sheet_name="Ma_CO_Scan", index=False)
+                ws = writer.sheets["Ma_CO_Scan"]
+                ws.set_column("A:A", 10)
+                ws.set_column("B:B", 34)
+                ws.set_column("C:C", 18)
+                ws.set_column("D:D", 18)
+
+            with c_ex1:
+                st.download_button(
+                    label="📊 Tải Danh Sách Mã C/O (.XLSX)",
+                    data=excel_scan_buf.getvalue(),
+                    file_name=f"Danh_Sach_Ma_CO_Scan_{datetime.date.today().strftime('%Y-%m-%d')}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True
+                )
+            with c_ex2:
+                if st.button("➡️ Chuyển Sang Tab Ký Nhận Đại Lý", use_container_width=True):
+                    st.session_state["ocr_data"] = clean_scan_df.to_dict("records")
+                    st.session_state["signed_pdf_bytes"] = None
+                    st.toast("✅ Đã chuyển danh sách mã C/O sang Tab 1 để ký nhận!")
+
+    vung_scan_anh_tao_pdf()
