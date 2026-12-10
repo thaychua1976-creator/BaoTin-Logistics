@@ -1,6 +1,6 @@
 import streamlit as st
 import pandas as pd
-import datetime, time, re, math
+import datetime, time, re, math, base64, hashlib
 import tempfile, os, io
 import urllib.request
 import unicodedata
@@ -12,6 +12,174 @@ from dotenv import load_dotenv
 
 # Vẫn load file .env cho môi trường Local
 load_dotenv(override=False)
+
+
+# --- COMPONENT NÚT CHỤP CAMERA GỐC ĐIỆN THOẠI (MỞ THẲNG CAMERA SAU & TRẢ ẢNH VỀ PYTHON) ---
+_NATIVE_CAM_COMPONENT = None
+
+
+def _get_native_camera_component():
+    global _NATIVE_CAM_COMPONENT
+    if _NATIVE_CAM_COMPONENT is not None:
+        return _NATIVE_CAM_COMPONENT
+
+    import streamlit.components.v1 as components
+
+    comp_dir = os.path.join(tempfile.gettempdir(), "baotin_native_cam_btn_v2")
+    os.makedirs(comp_dir, exist_ok=True)
+    index_path = os.path.join(comp_dir, "index.html")
+
+    html_code = """<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: transparent;
+    padding: 2px 0;
+  }
+  .cam-btn {
+    width: 100%;
+    height: 52px;
+    border: none;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #0b5394 0%, #1976d2 100%);
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    box-shadow: 0 3px 10px rgba(11, 83, 148, 0.28);
+    transition: transform 0.08s ease, opacity 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .cam-btn:active {
+    transform: scale(0.985);
+    opacity: 0.92;
+  }
+  .cam-btn:disabled {
+    background: #5c7fa3;
+    cursor: wait;
+  }
+  /* Không dùng display:none để iOS Safari luôn cho phép kích hoạt camera từ nút bấm */
+  #nativeCamInput {
+    position: fixed;
+    left: -9999px;
+    top: -9999px;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+  }
+</style>
+</head>
+<body>
+  <button id="btnTriggerCam" type="button" class="cam-btn">
+    📸 CHỤP BẰNG CAMERA ĐIỆN THOẠI (HD)
+  </button>
+  <input id="nativeCamInput" type="file" accept="image/*" capture="environment" />
+
+<script>
+  const btn = document.getElementById("btnTriggerCam");
+  const input = document.getElementById("nativeCamInput");
+  const DEFAULT_LABEL = "📸 CHỤP BẰNG CAMERA ĐIỆN THOẠI (HD)";
+
+  function sendToStreamlit(type, payload) {
+    window.parent.postMessage(
+      Object.assign({ isStreamlitMessage: true, type: type }, payload || {}),
+      "*"
+    );
+  }
+
+  function updateHeight() {
+    sendToStreamlit("streamlit:setFrameHeight", { height: 58 });
+  }
+
+  window.addEventListener("load", function () {
+    sendToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+    updateHeight();
+  });
+
+  window.addEventListener("message", function (event) {
+    if (event.data && event.data.type === "streamlit:render") {
+      updateHeight();
+    }
+  });
+
+  btn.addEventListener("click", function () {
+    input.value = "";
+    input.click();
+  });
+
+  input.addEventListener("change", function (e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+
+    btn.disabled = true;
+    btn.textContent = "⏳ Đang nạp ảnh vừa chụp...";
+
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = function () {
+      try {
+        const maxSide = 2500;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        const longest = Math.max(w, h);
+        if (longest > maxSide) {
+          const scale = maxSide / longest;
+          w = Math.round(w * scale);
+          h = Math.round(h * scale);
+        }
+
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.94);
+        const captureId = Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+
+        sendToStreamlit("streamlit:setComponentValue", {
+          value: {
+            capture_id: captureId,
+            name: file.name || ("Camera_" + Date.now() + ".jpg"),
+            data_url: dataUrl
+          }
+        });
+      } catch (err) {
+        alert("Lỗi đọc ảnh từ camera: " + err);
+      } finally {
+        URL.revokeObjectURL(objUrl);
+        setTimeout(function () {
+          btn.disabled = false;
+          btn.textContent = DEFAULT_LABEL;
+        }, 500);
+      }
+    };
+    img.onerror = function () {
+      URL.revokeObjectURL(objUrl);
+      btn.disabled = false;
+      btn.textContent = DEFAULT_LABEL;
+    };
+    img.src = objUrl;
+  });
+</script>
+</body>
+</html>
+"""
+    with open(index_path, "w", encoding="utf-8") as f:
+        f.write(html_code)
+
+    _NATIVE_CAM_COMPONENT = components.declare_component("baotin_native_cam_btn_v2", path=comp_dir)
+    return _NATIVE_CAM_COMPONENT
 
 
 # --- HỆ THỐNG CACHE BỘ NHỚ ĐỆM (CHỈ CACHE DATAFRAME HỢP LỆ) ---
@@ -71,7 +239,6 @@ def doc_va_chuan_hoa_excel_co(uploaded_file):
     header_row_idx = None
     ten_dai_ly_tu_file = ""
 
-    # Quét qua các sheet và 25 dòng đầu để tự nhận diện dòng tiêu đề bảng
     for sheet in xl.sheet_names:
         df_raw = xl.parse(sheet, header=None)
         if df_raw.empty:
@@ -94,7 +261,6 @@ def doc_va_chuan_hoa_excel_co(uploaded_file):
         if header_row_idx is not None:
             break
 
-    # Trường hợp file thô không có dòng tiêu đề cột (chỉ liệt kê danh sách mã C/O)
     if header_row_idx is None:
         df_raw = xl.parse(chosen_sheet, header=None).dropna(how="all")
         co_col_idx = None
@@ -599,10 +765,7 @@ def _is_valid_document_quad_index(tl, tr, br, bl):
 
 
 def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
-    """
-    Nhận diện 4 góc tài liệu an toàn: chỉ cắt khi thực sự có nền tối xung quanh tờ giấy,
-    tránh cắt nhầm vào ô trắng bên trong trang chứng từ.
-    """
+    """Nhận diện 4 góc tài liệu an toàn: chỉ cắt khi có nền tối xung quanh tờ giấy."""
     import numpy as np
     from collections import deque
     from PIL import Image
@@ -641,13 +804,11 @@ def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
                 return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
         return full_quad
 
-    # Chế độ 'auto': chỉ cắt khi viền ảnh ngoài tối hơn đáng kể so với mặt giấy
     top_bot = np.concatenate([lum[0, :], lum[1, :], lum[h - 2, :], lum[h - 1, :]])
     left_right = np.concatenate([lum[2:h - 2, 0], lum[2:h - 2, 1], lum[2:h - 2, w - 2], lum[2:h - 2, w - 1]])
     border_vals = np.concatenate([top_bot, left_right])
     border_avg = float(np.mean(border_vals)) if border_vals.size > 0 else 255.0
 
-    # Nếu tờ giấy đã chiếm trọn khung hình (viền sáng > 150), giữ nguyên toàn khung để không cắt lẹm chữ
     if border_avg > 150.0:
         return full_quad
 
@@ -740,7 +901,7 @@ def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
 
 
 def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500):
-    """Nắn phẳng tứ giác 4 góc sang hình chữ nhật ở độ phân giải gốc (không phóng đại sớm gây nhòe)."""
+    """Nắn phẳng tứ giác 4 góc sang hình chữ nhật ở độ phân giải gốc."""
     import numpy as np
 
     nat_h, nat_w, _ = src_arr.shape
@@ -795,11 +956,8 @@ def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500):
     return np.clip(np.rint(out), 0.0, 255.0).astype(np.float32)
 
 
-def _loc_nhieu_giu_bien(arr, strength=0.18):
-    """
-    Chỉ làm mịn hạt nhiễu cảm biến siêu nhỏ trên nền giấy (ngưỡng diff < 16),
-    tuyệt đối KHÔNG chạm vào nét chữ mảnh hay đường kẻ bảng.
-    """
+def _loc_nhieu_giu_bien(arr, strength=0.16):
+    """Chỉ làm mịn hạt nhiễu cảm biến siêu nhỏ trên nền giấy, giữ nguyên nét chữ mảnh."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -833,7 +991,7 @@ def _loc_nhieu_giu_bien(arr, strength=0.18):
 
 
 def _khu_mo_unsharp(arr, amount=0.95):
-    """Khử mờ & tăng độ sắc cạnh từng nét chữ (không bỏ sót nét mảnh)."""
+    """Khử mờ & tăng độ sắc cạnh từng nét chữ."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -881,10 +1039,7 @@ def _khu_mo_unsharp(arr, amount=0.95):
 
 
 def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
-    """
-    Tính bản đồ chiếu sáng mặt giấy bằng bách phân vị thứ 92 trên lưới (gy x gx)
-    để vùng chữ dày đặc không kéo tối nền ước lượng.
-    """
+    """Tính bản đồ chiếu sáng mặt giấy bằng bách phân vị thứ 92 trên lưới (gy x gx)."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -949,10 +1104,7 @@ def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
 
 
 def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoise_level="balanced"):
-    """
-    Khử bóng đổ nền giấy và kéo đậm toàn bộ nét chữ (kể cả chữ nhỏ bị nhạt màu do camera),
-    giữ nguyên màu mộc đỏ tươi và chữ ký xanh.
-    """
+    """Khử bóng đổ nền giấy và kéo đậm toàn bộ nét chữ, giữ nguyên mộc đỏ tươi và chữ ký xanh."""
     import numpy as np
 
     bg = fine_bg * 0.65 + coarse_bg * 0.35
@@ -965,7 +1117,6 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
     sat = np.maximum(np.maximum(nr, ng), nb) - np.minimum(np.minimum(nr, ng), nb)
 
     if filter_mode == "bw":
-        # Đường cong gamma kéo đậm mọi nét chữ dưới ngưỡng nền 232, không tẩy trắng nét mảnh
         gamma_bw = 2.25 if denoise_level == "strong" else (1.75 if denoise_level == "soft" else 2.0)
         bw_norm = np.clip((lum - 52.0) / (232.0 - 52.0), 0.0, 1.0)
         bw_val = np.where(lum >= 232.0, 255.0, np.power(bw_norm, gamma_bw) * 255.0)
@@ -980,22 +1131,17 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
         out = np.stack([nr, ng, nb], axis=-1)
         return np.clip(np.rint(out), 0.0, 255.0)
 
-    # Chế độ Scan Chuẩn ("magic"): bảo toàn mộc đỏ, mực ký xanh & kéo đậm nét chữ đen/xám
     is_red_stamp = (redness > 16.0) & (nr > 75.0)
     is_blue_ink = (~is_red_stamp) & (blueness > 16.0) & (nb > 65.0)
-    is_neutral = (~is_red_stamp) & (~is_blue_ink)
 
-    # 1. Mộc đỏ tươi
     nr_red = np.minimum(255.0, nr * 1.08 + 8.0)
     ng_red = np.maximum(0.0, ng * 0.68)
     nb_red = np.maximum(0.0, nb * 0.68)
 
-    # 2. Mực ký xanh
     nr_blue = np.maximum(0.0, nr * 0.72)
     ng_blue = np.maximum(0.0, ng * 0.84)
     nb_blue = np.minimum(255.0, nb * 1.10 + 8.0)
 
-    # 3. Văn bản & đường kẻ: làm trắng nền >= 232, kéo đậm toàn bộ nét chữ < 232 theo đường cong lũy thừa
     gamma_val = 2.20 if denoise_level == "strong" else (1.70 if denoise_level == "soft" else 1.95)
     t = np.clip((lum - 54.0) / (232.0 - 54.0), 0.0, 1.0)
     clean_lum = np.where(lum >= 232.0, 255.0, np.power(t, gamma_val) * 255.0)
@@ -1145,14 +1291,7 @@ def _xu_ly_camera_scan_theo_index(
     fine_angle_deg=0.0,
     max_side=2500
 ):
-    """
-    Quy trình xử lý Camera Scan -> PDF chống nhòe & bảo toàn toàn bộ chữ nhỏ:
-    1. Cắt khung giấy an toàn (không cắt nhầm vào ô trắng nội dung).
-    2. Cân thẳng góc nghiêng trước khi làm nét.
-    3. Xử lý làm nét & chuẩn hóa nền giấy ngay ở độ phân giải gốc (không phóng to sớm).
-    4. Kéo đậm nét chữ mảnh theo đường cong gamma, giữ nguyên mộc đỏ tươi & chữ ký xanh.
-    5. Nâng chuẩn độ phân giải xuất PDF (LANCZOS) và tăng nét vi biên cuối cùng.
-    """
+    """Quy trình xử lý Camera Scan -> PDF sắc nét, giữ nguyên mộc đỏ & chữ ký xanh."""
     import numpy as np
     from PIL import Image, ImageOps, ImageFilter
 
@@ -1199,7 +1338,6 @@ def _xu_ly_camera_scan_theo_index(
     is_low_res_cam = cur_longest < 1200
 
     if filter_mode != "original":
-        # Nếu ảnh từ st.camera_input (640x480), tắt làm mịn để giữ từng pixel chữ và tăng cường làm nét
         if is_low_res_cam:
             deblur_amount = 1.35
         else:
@@ -1223,7 +1361,6 @@ def _xu_ly_camera_scan_theo_index(
 
     res_img = Image.fromarray(np.clip(np.rint(work_arr), 0, 255).astype(np.uint8), mode="RGB")
 
-    # Nâng chuẩn kích thước trang PDF ở bước cuối để chữ không bị răng cưa khi in
     min_export_side = min(max_side, 1800)
     w_now, h_now = res_img.size
     long_now = max(1, max(w_now, h_now))
@@ -2285,20 +2422,19 @@ with tab_scan_co:
 
 
 # ==========================================
-# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (BẢO TOÀN NÉT CHỮ MẢNH + MỘC ĐỎ + CHỮ KÝ)
+# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (NÚT CHỤP CAMERA GỐC ĐIỆN THOẠI HOẠT ĐỘNG TRỰC TIẾP)
 # ==========================================
 with tab_cam_scan:
     st.markdown("#### 📷 Camera Scan Tài Liệu Hoặc Ảnh Sang PDF")
     st.caption(
-        "Trên điện thoại hãy bấm khung 'Chụp Bằng Camera Máy (HD)' và chọn 'Chụp ảnh' để lấy nét tự động độ phân giải gốc. "
-        "Hệ thống làm trắng nền giấy, kéo đậm toàn bộ chữ in nhỏ và giữ nguyên mộc đỏ tươi & chữ ký xanh."
+        "Bấm nút xanh 'CHỤP BẰNG CAMERA ĐIỆN THOẠI (HD)' để mở thẳng camera sau của điện thoại chụp từng trang tài liệu (lấy nét tự động độ phân giải cao), "
+        "hoặc chọn nhiều ảnh có sẵn từ thư viện máy."
     )
 
     @st.fragment
     def vung_camera_scan_tai_lieu():
         from PIL import Image, ImageOps
         from fpdf import FPDF
-        import hashlib
 
         if "cam_scan_pages" not in st.session_state:
             st.session_state["cam_scan_pages"] = []
@@ -2309,14 +2445,36 @@ with tab_cam_scan:
         if "cam_scan_show_live_cam" not in st.session_state:
             st.session_state["cam_scan_show_live_cam"] = False
 
-        # 1. THANH NẠP ẢNH / CAMERA (Ưu tiên Camera gốc độ phân giải cao)
+        # 1. NÚT CHỤP CAMERA GỐC ĐIỆN THOẠI + CHỌN ẢNH TỪ THƯ VIỆN
+        native_cam_btn = _get_native_camera_component()
+        cam_capture_payload = native_cam_btn(key=f"native_cam_btn_{st.session_state['cam_scan_widget_key']}")
+
+        if isinstance(cam_capture_payload, dict) and cam_capture_payload.get("capture_id"):
+            cap_id = cam_capture_payload["capture_id"]
+            if cap_id not in st.session_state["cam_scan_seen_hashes"]:
+                st.session_state["cam_scan_seen_hashes"].add(cap_id)
+                data_url = cam_capture_payload.get("data_url", "")
+                if "," in data_url:
+                    try:
+                        b64_part = data_url.split(",", 1)[1]
+                        img_bytes = base64.b64decode(b64_part)
+                        st.session_state["cam_scan_pages"].append({
+                            "name": cam_capture_payload.get("name", f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg"),
+                            "bytes": img_bytes,
+                            "rot": 0,
+                            "fine_angle": 0.0,
+                            "crop_mode_override": None
+                        })
+                        st.toast(f"✅ Đã chụp & thêm Trang {len(st.session_state['cam_scan_pages'])}!")
+                    except Exception as dec_err:
+                        st.error(f"Lỗi giải mã ảnh từ camera: {dec_err}")
+
         col_src1, col_src2 = st.columns([1.45, 1.0])
         with col_src1:
             uploaded_cam_files = st.file_uploader(
-                "📸 Chụp Bằng Camera Máy (HD) / Thêm Nhiều Ảnh Từ Máy",
+                "🖼️ Hoặc Chọn Nhiều Ảnh Có Sẵn Từ Thư Viện / Máy Tính",
                 type=["jpg", "jpeg", "png", "webp"],
                 accept_multiple_files=True,
-                help="Trên điện thoại bấm vào đây -> chọn 'Chụp ảnh' để lấy nét tự động độ phân giải cao (12MP–48MP), hoặc chọn nhiều ảnh từ thư viện.",
                 key=f"cam_upload_files_{st.session_state['cam_scan_widget_key']}"
             )
             if uploaded_cam_files:
@@ -2338,14 +2496,13 @@ with tab_cam_scan:
                     st.toast(f"✅ Đã nạp thêm {added_cnt} trang tài liệu!")
 
         with col_src2:
-            st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
-            toggle_lbl = "❌ Tắt Camera Nhanh Trình Duyệt" if st.session_state["cam_scan_show_live_cam"] else "🎥 Mở Camera Nhanh Trình Duyệt (Webcam)"
+            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+            toggle_lbl = "❌ Tắt Webcam Trình Duyệt" if st.session_state["cam_scan_show_live_cam"] else "🎥 Mở Webcam Trình Duyệt (Laptop)"
             if st.button(toggle_lbl, use_container_width=True, key="btn_toggle_cam_live_widget"):
                 st.session_state["cam_scan_show_live_cam"] = not st.session_state["cam_scan_show_live_cam"]
                 st.rerun()
 
             if st.session_state["cam_scan_show_live_cam"]:
-                st.caption("⚠️ Camera trình duyệt chỉ chụp 640×480 px (phù hợp chứng từ chữ to). Với chứng từ chữ nhỏ nên dùng nút bên trái.")
                 cam_photo = st.camera_input(
                     "Canh tài liệu thẳng trong khung & bấm chụp:",
                     key=f"cam_input_live_{st.session_state['cam_scan_widget_key']}"
@@ -2356,7 +2513,7 @@ with tab_cam_scan:
                     if img_hash not in st.session_state["cam_scan_seen_hashes"]:
                         st.session_state["cam_scan_seen_hashes"].add(img_hash)
                         st.session_state["cam_scan_pages"].append({
-                            "name": f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
+                            "name": f"Webcam_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
                             "bytes": raw_bytes,
                             "rot": 0,
                             "fine_angle": 0.0,
@@ -2516,11 +2673,7 @@ with tab_cam_scan:
                         with st.container(border=True):
                             pil_raw_item = ImageOps.exif_transpose(Image.open(io.BytesIO(item["bytes"]))).convert("RGB")
                             orig_w_i, orig_h_i = pil_raw_item.size
-                            is_low_res = max(orig_w_i, orig_h_i) < 1000
-                            low_res_tag = " ⚠️" if is_low_res else ""
-                            st.caption(f"Trang {p_idx + 1} • {orig_w_i}×{orig_h_i}{low_res_tag} • Xoay: {item['rot']}°")
-                            if is_low_res:
-                                st.warning("Ảnh độ phân giải thấp (640×480). Trên điện thoại nên chọn 'Chụp ảnh' trong khung tải ảnh để nét hơn.")
+                            st.caption(f"Trang {p_idx + 1} • {orig_w_i}×{orig_h_i} • Xoay: {item['rot']}°")
 
                             eff_crop = item.get("crop_mode_override") or cam_crop_mode
                             prev_clean, _ = _xu_ly_camera_scan_theo_index(
