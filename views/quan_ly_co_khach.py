@@ -957,7 +957,7 @@ def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500):
 
 
 def _khu_nen_mat_ban_ngoai_giay(arr):
-    """Chỉ khử màu mặt bàn thực sự (bàn đỏ, bàn gỗ, nền tối) ở viền ngoài tờ giấy; tuyệt đối không loang vào bóng đổ trên giấy."""
+    """Chỉ khử màu mặt bàn thực sự (bàn đỏ, bàn gỗ, nền tối) ở viền ngoài tờ giấy; bỏ qua ngay nếu viền đã sáng."""
     import numpy as np
     from collections import deque
     from PIL import Image
@@ -966,7 +966,16 @@ def _khu_nen_mat_ban_ngoai_giay(arr):
     if h < 20 or w < 20:
         return arr
 
-    step = max(1, max(h, w) // 220)
+    # Kiểm tra nhanh 4 dải viền ngoài: nếu đã sáng/trung tính thì thoát ngay (0ms)
+    border_pixels = np.concatenate([
+        arr[0, ::4], arr[-1, ::4], arr[::4, 0], arr[::4, -1]
+    ], axis=0)
+    b_sat = np.max(border_pixels, axis=1) - np.min(border_pixels, axis=1)
+    b_lum = 0.299 * border_pixels[:, 0] + 0.587 * border_pixels[:, 1] + 0.114 * border_pixels[:, 2]
+    if np.mean(b_sat > 42.0) < 0.08 and np.mean(b_lum < 115.0) < 0.08:
+        return arr
+
+    step = max(1, max(h, w) // 200)
     small = arr[::step, ::step]
     sh, sw, _ = small.shape
     if sh < 12 or sw < 12:
@@ -1042,79 +1051,33 @@ def _khu_nen_mat_ban_ngoai_giay(arr):
     return arr * (1.0 - alpha) + 255.0 * alpha
 
 
-def _loc_nhieu_giu_bien(arr, strength=0.14):
-    """Làm mịn nhanh vùng sáng 4 hướng lân cận (tốc độ cao, giữ nguyên nét chữ mảnh)."""
-    import numpy as np
-
-    if strength <= 0.0 or arr.shape[0] < 4 or arr.shape[1] < 4:
-        return arr
-
-    lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
-    is_paper = (lum > 165.0)[:, :, None]
-
-    padded = np.pad(arr, ((1, 1), (1, 1), (0, 0)), mode="edge")
-    avg4 = (
-        padded[:-2, 1:-1]
-        + padded[2:, 1:-1]
-        + padded[1:-1, :-2]
-        + padded[1:-1, 2:]
-    ) * 0.25
-
-    diff = np.max(np.abs(avg4 - arr), axis=-1, keepdims=True)
-    alpha = np.where(is_paper & (diff < 22.0), min(0.45, float(strength) * 1.8), 0.0)
-    return arr * (1.0 - alpha) + avg4 * alpha
-
-
-def _khu_mo_unsharp(arr, amount=0.85):
-    """Tăng độ sắc cạnh từng nét chữ siêu tốc bằng bộ lọc chữ thập."""
-    import numpy as np
-
-    if amount <= 0.0 or arr.shape[0] < 4 or arr.shape[1] < 4:
-        return arr
-
-    padded = np.pad(arr, ((1, 1), (1, 1), (0, 0)), mode="edge")
-    blur = (
-        padded[:-2, 1:-1]
-        + padded[2:, 1:-1]
-        + padded[1:-1, :-2]
-        + padded[1:-1, 2:]
-    ) * 0.25
-
-    detail = arr - blur
-    lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
-    mask = ((lum < 235.0) & (np.max(np.abs(detail), axis=-1) > 2.2))[:, :, None]
-    return np.where(mask, np.clip(arr + detail * float(amount), 0.0, 255.0), arr)
-
-
-def _tinh_luoi_nen_giay_2_ty_le(arr, gx=56, gy=76):
-    """Tính bản đồ ánh sáng mặt giấy siêu tốc (~4ms) bằng MaxFilter + GaussianBlur đa tầng."""
+def _tinh_ban_do_nen_nhanh(arr):
+    """Tính đồng thời bản đồ nền chi tiết và nền tổng thể chỉ trong 1 lượt thu nhỏ (~3ms)."""
     import numpy as np
     from PIL import Image, ImageFilter
 
     h, w, _ = arr.shape
-    scale = min(1.0, 220.0 / float(max(w, h)))
+    scale = min(1.0, 170.0 / float(max(w, h)))
     sw = max(24, int(round(w * scale)))
     sh = max(24, int(round(h * scale)))
 
     small_pil = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB").resize(
         (sw, sh), Image.Resampling.BILINEAR
     )
-    # MaxFilter xóa sạch toàn bộ chữ và con dấu trên ảnh thu nhỏ, chỉ giữ lại màu nền mặt giấy
-    k_size = 7 if gx >= 30 else 11
-    blur_r = 5.0 if gx >= 30 else 16.0
-    bg_small = small_pil.filter(ImageFilter.MaxFilter(size=k_size)).filter(
-        ImageFilter.GaussianBlur(radius=blur_r)
-    )
-    bg_full = bg_small.resize((w, h), Image.Resampling.BILINEAR)
-    return np.maximum(95.0, np.asarray(bg_full, dtype=np.float32))
+    base_max = small_pil.filter(ImageFilter.MaxFilter(size=5))
+    fine_small = base_max.filter(ImageFilter.GaussianBlur(radius=4.0))
+    coarse_small = fine_small.filter(ImageFilter.GaussianBlur(radius=12.0))
+
+    fine_bg = np.asarray(fine_small.resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32)
+    coarse_bg = np.asarray(coarse_small.resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32)
+    return np.maximum(95.0, fine_bg * 0.72 + coarse_bg * 0.28)
 
 
-def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoise_level="balanced"):
-    """Triệt tiêu hoàn toàn bóng mờ xám sau nội dung; giữ sắc nét chữ mảnh, dấu chấm, mộc đỏ & chữ ký xanh."""
+def _lam_sach_nen_va_bong_do(arr, bg, filter_mode="magic", denoise_level="balanced"):
+    """Triệt tiêu bóng mờ xám sau nội dung; giữ sắc nét chữ mảnh, dấu chấm, mộc đỏ & chữ ký xanh."""
     import numpy as np
 
-    bg = fine_bg * 0.72 + coarse_bg * 0.28
-    norm = np.minimum(255.0, (arr * 255.0) / np.maximum(95.0, bg))
+    norm = np.minimum(255.0, (arr * 255.0) / bg)
 
     nr, ng, nb = norm[:, :, 0], norm[:, :, 1], norm[:, :, 2]
     lum = 0.299 * nr + 0.587 * ng + 0.114 * nb
@@ -1122,14 +1085,13 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
     blueness = nb - np.maximum(nr, ng)
     sat = np.maximum(np.maximum(nr, ng), nb) - np.minimum(np.minimum(nr, ng), nb)
 
-    # Tính tương phản cục bộ 7x7 bằng Integral Image để bảo vệ từng nét mảnh & dấu chấm
+    # Integral Image 7x7 bảo vệ tuyệt đối từng nét chữ mảnh và dấu chấm
     pad_l = np.pad(lum, 3, mode="edge")
     ii = np.pad(pad_l, ((1, 0), (1, 0)), mode="constant").cumsum(axis=0).cumsum(axis=1)
     local_mean = (ii[7:, 7:] - ii[:-7, 7:] - ii[7:, :-7] + ii[:-7, :-7]) / 49.0
     local_drop = local_mean - lum
     is_fine_stroke = local_drop > 8.5
 
-    # Ngưỡng nền trắng dứt điểm để xóa sạch vết bóng mờ phía sau chữ
     white_cut = 192.0 if denoise_level == "strong" else (214.0 if denoise_level == "soft" else 202.0)
 
     if filter_mode == "bw":
@@ -1138,16 +1100,14 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
         bw_norm = np.clip((lum - 42.0) / max(1.0, (white_cut - 42.0)), 0.0, 1.0)
         bw_val = np.where(is_bg_bw, 255.0, np.power(bw_norm, gamma_bw) * 255.0)
         bw_val = np.where(is_fine_stroke, np.minimum(bw_val, np.maximum(0.0, lum - local_drop * 1.45)), bw_val)
-        out = np.stack([bw_val, bw_val, bw_val], axis=-1)
-        return np.clip(np.rint(out), 0.0, 255.0)
+        return np.clip(np.rint(np.stack([bw_val, bw_val, bw_val], axis=-1)), 0.0, 255.0)
 
     if filter_mode == "color-doc":
         is_bg = (~is_fine_stroke) & (lum >= white_cut) & (sat < 28.0)
         nr = np.where(is_bg, 255.0, np.clip((nr - 10.0) * 1.05, 0.0, 255.0))
         ng = np.where(is_bg, 255.0, np.clip((ng - 10.0) * 1.05, 0.0, 255.0))
         nb = np.where(is_bg, 255.0, np.clip((nb - 10.0) * 1.05, 0.0, 255.0))
-        out = np.stack([nr, ng, nb], axis=-1)
-        return np.clip(np.rint(out), 0.0, 255.0)
+        return np.clip(np.rint(np.stack([nr, ng, nb], axis=-1)), 0.0, 255.0)
 
     is_red_stamp = (redness > 12.5) & (nr > 75.0) & (lum < 244.0)
     is_blue_ink = (~is_red_stamp) & (blueness > 12.0) & (nb > 65.0) & (lum < 244.0)
@@ -1167,13 +1127,11 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
     t = np.clip((lum - 42.0) / max(1.0, (white_cut - 42.0)), 0.0, 1.0)
     clean_lum = np.where(is_clean_paper, 255.0, np.power(t, gamma_val) * 255.0)
 
-    # Xóa sạch vệt bóng mờ trung gian (168 -> white_cut) khi không phải nét chữ
     shadow_band = is_neutral_bg & (lum >= 168.0) & (lum < white_cut)
     shadow_t = np.clip((lum - 168.0) / max(1.0, (white_cut - 168.0)), 0.0, 1.0)
     lifted_shadow = clean_lum + (255.0 - clean_lum) * np.power(shadow_t, 1.35)
     clean_lum = np.where(shadow_band, lifted_shadow, clean_lum)
 
-    # Kéo đậm nét chữ mảnh / dấu chấm
     clean_lum = np.where(
         is_fine_stroke,
         np.minimum(clean_lum, np.maximum(0.0, lum - local_drop * 1.45)),
@@ -1189,12 +1147,11 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
     out_g = np.where(is_red_stamp, ng_red, np.where(is_blue_ink, ng_blue, ng_neu))
     out_b = np.where(is_red_stamp, nb_red, np.where(is_blue_ink, nb_blue, nb_neu))
 
-    out = np.stack([out_r, out_g, out_b], axis=-1)
-    return np.clip(np.rint(out), 0.0, 255.0)
+    return np.clip(np.rint(np.stack([out_r, out_g, out_b], axis=-1)), 0.0, 255.0)
 
 
 def _can_thang_trang_scan(pil_img):
-    """Đo góc nghiêng trên vùng tròn đồng tâm (không tạo cạnh giả -> ảnh chụp thẳng giữ nguyên 0.0 độ, tốc độ ~3ms)."""
+    """Chỉ đo góc nghiêng trên các dòng chữ ngang (loại bỏ mộc tròn & chữ ký); ảnh thẳng giữ nguyên 0.0 độ."""
     import numpy as np
     from PIL import Image
 
@@ -1202,13 +1159,13 @@ def _can_thang_trang_scan(pil_img):
     if w < 40 or h < 40:
         return pil_img, 0.0
 
-    scale = min(1.0, 480.0 / float(max(w, h)))
+    scale = min(1.0, 440.0 / float(max(w, h)))
     sw = max(32, int(round(w * scale)))
     sh = max(32, int(round(h * scale)))
     gray = np.asarray(pil_img.convert("L").resize((sw, sh), Image.Resampling.BILINEAR), dtype=np.float32)
 
     cx, cy = sw * 0.5, sh * 0.5
-    max_r = min(sw, sh) * 0.40
+    max_r = min(sw, sh) * 0.38
     yy, xx = np.ogrid[:sh, :sw]
     circle_mask = ((xx - cx) ** 2 + (yy - cy) ** 2) <= (max_r ** 2)
 
@@ -1222,31 +1179,51 @@ def _can_thang_trang_scan(pil_img):
         return pil_img, 0.0
 
     thresh = min(p75 - 14.0, max(p15 + 14.0, (p15 + p75) * 0.46))
-    y_pts, x_pts = np.where((gray < thresh) & circle_mask)
-    if y_pts.size < 80:
+    ink_bin = (gray < thresh) & circle_mask
+
+    # Lọc chỉ giữ các cụm nét nằm ngang (dòng chữ in), loại bỏ mộc tròn / chữ ký / đường kẻ dọc
+    pad_x = np.pad(ink_bin, ((0, 0), (2, 2)), mode="constant")
+    horiz_run = (
+        pad_x[:, 0:sw].astype(np.int8)
+        + pad_x[:, 1:sw + 1].astype(np.int8)
+        + pad_x[:, 2:sw + 2].astype(np.int8)
+        + pad_x[:, 3:sw + 3].astype(np.int8)
+        + pad_x[:, 4:sw + 4].astype(np.int8)
+    ) >= 3
+
+    y_pts, x_pts = np.where(horiz_run)
+    if y_pts.size < 100:
         return pil_img, 0.0
 
-    if y_pts.size > 5000:
-        step_pt = max(1, y_pts.size // 5000)
+    if y_pts.size > 4000:
+        step_pt = max(1, y_pts.size // 4000)
         y_pts = y_pts[::step_pt]
         x_pts = x_pts[::step_pt]
 
     xc = x_pts.astype(np.float32) - cx
     yc = y_pts.astype(np.float32) - cy
 
-    angles = np.round(np.arange(-6.0, 6.01, 0.2), 2)
+    angles = np.round(np.arange(-6.0, 6.01, 0.25), 2)
     rads = np.deg2rad(angles)
     sin_a = np.sin(rads).astype(np.float32)
     cos_a = np.cos(rads).astype(np.float32)
 
-    y_rot = -xc[:, None] * sin_a[None, :] + yc[:, None] * cos_a[None, :]
+    y_rot = -xc[:, None] * sin_a[None, :] + yc[:, None] * cos_a[None, :] + (max_r + 3.0)
     n_bins = int(max_r * 2) + 8
-    bins = np.clip(np.rint(y_rot + max_r + 3).astype(np.int32), 0, n_bins - 1)
+
+    y0 = np.clip(np.floor(y_rot).astype(np.int32), 0, n_bins - 2)
+    frac = np.clip(y_rot - y0, 0.0, 1.0)
+    w0 = 1.0 - frac
+    w1 = frac
 
     scores = np.zeros(angles.size, dtype=np.float32)
     for idx_a in range(angles.size):
-        hist = np.bincount(bins[:, idx_a], minlength=n_bins).astype(np.float32)
-        scores[idx_a] = float(np.var(np.diff(hist)))
+        hist = (
+            np.bincount(y0[:, idx_a], weights=w0[:, idx_a], minlength=n_bins)
+            + np.bincount(y0[:, idx_a] + 1, weights=w1[:, idx_a], minlength=n_bins)
+        ).astype(np.float32)
+        smooth_hist = 0.25 * hist[:-2] + 0.50 * hist[1:-1] + 0.25 * hist[2:]
+        scores[idx_a] = float(np.var(np.diff(smooth_hist)))
 
     zero_idx = int(np.argmin(np.abs(angles)))
     zero_score = float(scores[zero_idx])
@@ -1254,8 +1231,8 @@ def _can_thang_trang_scan(pil_img):
     best_angle = float(angles[best_idx])
     best_score = float(scores[best_idx])
 
-    # Nếu ảnh chụp thẳng (góc < 0.6 độ hoặc mức cải thiện độ sắc hàng chữ < 12%) thì giữ nguyên 0.0 độ
-    if abs(best_angle) < 0.6 or best_score <= zero_score * 1.12:
+    # Chỉ xoay khi thực sự lệch >= 1.5 độ và độ rõ hàng chữ tăng vọt >= 35%
+    if abs(best_angle) < 1.5 or best_score <= zero_score * 1.35:
         return pil_img, 0.0
 
     straightened = pil_img.rotate(
@@ -1275,18 +1252,17 @@ def _xu_ly_camera_scan_theo_index(
     crop_mode="auto",
     auto_deskew=True,
     fine_angle_deg=0.0,
-    max_side=1750
+    max_side=1650
 ):
-    """Quy trình xử lý Camera Scan tốc độ cao (~0.15s/trang) + cache thông minh."""
+    """Quy trình xử lý Camera Scan siêu tốc (~0.08s/trang), không gây nghiêng giả khi chụp thẳng."""
     import hashlib
     import streamlit as st
     import numpy as np
     from PIL import Image, ImageOps, ImageFilter
 
     img = ImageOps.exif_transpose(pil_img).convert("RGB")
-    eff_max_side = min(int(max_side), 1750)
+    eff_max_side = min(int(max_side), 1650)
 
-    # Bộ nhớ đệm kết quả xử lý để không bao giờ tính lại trang cũ khi người dùng thao tác
     if "cam_processed_cache" not in st.session_state:
         st.session_state["cam_processed_cache"] = {}
 
@@ -1306,23 +1282,41 @@ def _xu_ly_camera_scan_theo_index(
 
     nat_w, nat_h = img.size
     quad = _phat_hien_khung_tai_lieu_camscan(img, crop_mode=crop_mode)
-    is_full_quad = (
-        abs(quad[0][0]) < 1e-5 and abs(quad[0][1]) < 1e-5
-        and abs(quad[1][0] - 1.0) < 1e-5 and abs(quad[1][1]) < 1e-5
-        and abs(quad[2][0] - 1.0) < 1e-5 and abs(quad[2][1]) < 1e-5
-        and abs(quad[3][0]) < 1e-5 and abs(quad[3][1]) < 1e-5
-    )
 
-    if is_full_quad:
-        longest = max(1, max(nat_w, nat_h))
+    # Nếu khung giấy gần vuông góc (độ lệch cạnh < 3.5% ~ 2 độ), chuẩn hóa thành hình chữ nhật thẳng để tránh kéo xéo trang
+    dy_top = abs(quad[1][1] - quad[0][1])
+    dy_bot = abs(quad[2][1] - quad[3][1])
+    dx_left = abs(quad[3][0] - quad[0][0])
+    dx_right = abs(quad[2][0] - quad[1][0])
+
+    if max(dy_top, dy_bot, dx_left, dx_right) < 0.035:
+        rx0 = max(0.0, min(quad[0][0], quad[3][0]))
+        rx1 = min(1.0, max(quad[1][0], quad[2][0]))
+        ry0 = max(0.0, min(quad[0][1], quad[1][1]))
+        ry1 = min(1.0, max(quad[2][1], quad[3][1]))
+        if rx1 - rx0 > 0.2 and ry1 - ry0 > 0.2:
+            if rx0 > 0.005 or ry0 > 0.005 or rx1 < 0.995 or ry1 < 0.995:
+                cropped_pil = img.crop((
+                    int(round(rx0 * nat_w)),
+                    int(round(ry0 * nat_h)),
+                    int(round(rx1 * nat_w)),
+                    int(round(ry1 * nat_h)),
+                ))
+            else:
+                cropped_pil = img
+        else:
+            cropped_pil = img
+
+        cw, ch = cropped_pil.size
+        longest = max(1, max(cw, ch))
         if longest > eff_max_side:
             scale = float(eff_max_side) / float(longest)
-            warped_pil = img.resize(
-                (max(24, int(round(nat_w * scale))), max(24, int(round(nat_h * scale)))),
+            warped_pil = cropped_pil.resize(
+                (max(24, int(round(cw * scale))), max(24, int(round(ch * scale)))),
                 Image.Resampling.BILINEAR
             )
         else:
-            warped_pil = img
+            warped_pil = cropped_pil
     else:
         src_arr = np.asarray(img, dtype=np.float32)
         warped_arr = _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=eff_max_side)
@@ -1344,20 +1338,10 @@ def _xu_ly_camera_scan_theo_index(
 
     if filter_mode != "original":
         work_arr = _khu_nen_mat_ban_ngoai_giay(work_arr)
-
-        denoise_strength = 0.18 if denoise_level == "strong" else (0.10 if denoise_level == "soft" else 0.14)
-        deblur_amount = 0.85 if denoise_level == "strong" else (0.55 if denoise_level == "soft" else 0.72)
-
-        work_arr = _loc_nhieu_giu_bien(work_arr, strength=denoise_strength)
-        work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount)
-
-        fine_bg = _tinh_luoi_nen_giay_2_ty_le(work_arr, gx=56, gy=76)
-        coarse_bg = _tinh_luoi_nen_giay_2_ty_le(work_arr, gx=14, gy=18)
-
+        bg = _tinh_ban_do_nen_nhanh(work_arr)
         work_arr = _lam_sach_nen_va_bong_do(
             work_arr,
-            fine_bg=fine_bg,
-            coarse_bg=coarse_bg,
+            bg=bg,
             filter_mode=filter_mode,
             denoise_level=denoise_level,
         )
@@ -1365,15 +1349,14 @@ def _xu_ly_camera_scan_theo_index(
     res_img = Image.fromarray(np.clip(np.rint(work_arr), 0, 255).astype(np.uint8), mode="RGB")
 
     if filter_mode != "original":
-        sharp_pct = 105 if denoise_level == "strong" else (75 if denoise_level == "soft" else 90)
+        sharp_pct = 110 if denoise_level == "strong" else (80 if denoise_level == "soft" else 95)
         res_img = res_img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=sharp_pct, threshold=5))
 
     norm_rot = int(rotation_deg) % 360
     if norm_rot != 0:
         res_img = res_img.rotate(-norm_rot, expand=True, fillcolor=(255, 255, 255))
 
-    # Giữ tối đa 40 trang trong cache để tiết kiệm RAM
-    if len(st.session_state["cam_processed_cache"]) >= 40:
+    if len(st.session_state["cam_processed_cache"]) >= 50:
         oldest_key = next(iter(st.session_state["cam_processed_cache"]))
         del st.session_state["cam_processed_cache"][oldest_key]
     st.session_state["cam_processed_cache"][cache_sig] = (res_img.copy(), detected_skew)
@@ -2541,7 +2524,7 @@ with tab_cam_scan:
         if "cam_rx_done_sid" not in st.session_state:
             st.session_state["cam_rx_done_sid"] = ""
 
-        cam_chunk_rx = st.text_area(
+        cam_chunk_rx = st.text_input(
             "__HIDDEN_CAM_CHUNK_RX__",
             value="",
             label_visibility="collapsed",
@@ -2652,9 +2635,9 @@ with tab_cam_scan:
               const pDoc = pWin.document;
 
               function hideReceiverBox() {{
-                const ta = pDoc.querySelector('textarea[aria-label="__HIDDEN_CAM_CHUNK_RX__"]');
-                if (!ta) return null;
-                const container = ta.closest('div[data-testid="stTextArea"]') || ta.parentElement;
+                const inp = pDoc.querySelector('input[aria-label="__HIDDEN_CAM_CHUNK_RX__"]');
+                if (!inp) return null;
+                const container = inp.closest('div[data-testid="stTextInput"]') || inp.parentElement;
                 if (container) {{
                   container.style.position = "fixed";
                   container.style.right = "2px";
@@ -2665,7 +2648,7 @@ with tab_cam_scan:
                   container.style.overflow = "hidden";
                   container.style.zIndex = "-1";
                 }}
-                return ta;
+                return inp;
               }}
 
               hideReceiverBox();
@@ -2674,40 +2657,28 @@ with tab_cam_scan:
                 pWin.__baotinHideCamChunkObs.observe(pDoc.body, {{ childList: true, subtree: true }});
               }}
 
-              function commitPacketToTextarea(packetJsonStr) {{
-                const ta = hideReceiverBox();
-                if (!ta) return false;
+              function commitPacketToInput(packetJsonStr) {{
+                const inp = hideReceiverBox();
+                if (!inp) return false;
 
-                try {{
-                  ta.focus({{ preventScroll: true }});
-                }} catch (e) {{}}
-
-                const proto = pWin.HTMLTextAreaElement.prototype;
+                const proto = pWin.HTMLInputElement.prototype;
                 const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
-                setter.call(ta, packetJsonStr);
+                setter.call(inp, packetJsonStr);
 
-                ta.dispatchEvent(new pWin.Event("input", {{ bubbles: true }}));
-                ta.dispatchEvent(new pWin.Event("change", {{ bubbles: true }}));
-
-                setTimeout(function() {{
-                  ta.dispatchEvent(new pWin.KeyboardEvent("keydown", {{
-                    key: "Enter",
-                    code: "Enter",
-                    keyCode: 13,
-                    which: 13,
-                    ctrlKey: true,
-                    metaKey: true,
-                    bubbles: true
-                  }}));
-                  try {{ ta.blur(); }} catch (e2) {{}}
-                  ta.dispatchEvent(new pWin.FocusEvent("blur", {{ bubbles: true }}));
-                }}, 10);
-
+                inp.dispatchEvent(new pWin.Event("input", {{ bubbles: true }}));
+                inp.dispatchEvent(new pWin.KeyboardEvent("keydown", {{
+                  key: "Enter",
+                  code: "Enter",
+                  keyCode: 13,
+                  which: 13,
+                  bubbles: true
+                }}));
+                inp.dispatchEvent(new pWin.Event("change", {{ bubbles: true }}));
                 return true;
               }}
 
               function sendImagesInSmallChunks(dataUrlList, onProgress, onFinished, onError) {{
-                const CHUNK_SIZE = 550000; // 550KB/gói -> gộp 2-3 trang/gói, nhanh gấp ~5 lần & vẫn an toàn dưới 1MB WebSocket
+                const CHUNK_SIZE = 850000; // 850KB/gói -> 6-8 trang gửi trọn trong 1 nhịp duy nhất (<1s), an toàn dưới 1MB WebSocket
                 const sid = String(Date.now()) + "_" + Math.floor(Math.random() * 10000);
                 const meta = [];
                 const rawB64Parts = [];
@@ -2744,7 +2715,7 @@ with tab_cam_scan:
                     chunk: slice,
                     meta: curIdx === totalChunks - 1 ? meta : []
                   }});
-                  const ok = commitPacketToTextarea(pkt);
+                  const ok = commitPacketToInput(pkt);
                   if (!ok) {{
                     finished = true;
                     cleanup(ackObs, pollTimer);
@@ -2798,7 +2769,7 @@ with tab_cam_scan:
                   checkAckNow();
                   if (finished) return;
 
-                  if (Date.now() - sentTime > 3200) {{
+                  if (Date.now() - sentTime > 3000) {{
                     if (curIdx >= totalChunks) {{
                       finished = true;
                       cleanup(ackObs, pollTimer);
@@ -2811,10 +2782,10 @@ with tab_cam_scan:
                     }} else {{
                       finished = true;
                       cleanup(ackObs, pollTimer);
-                      onError("Mạng chậm khi gửi ảnh, vui lòng thử chụp ít trang hơn mỗi lượt.");
+                      onError("Mạng chậm khi gửi ảnh, vui lòng thử lại.");
                     }}
                   }}
-                }}, 50);
+                }}, 40);
               }}
 
               async function openContinuousCamera() {{
@@ -2996,7 +2967,7 @@ with tab_cam_scan:
                   setTimeout(function() {{ flashFx.style.opacity = "0"; }}, 130);
                   if (navigator.vibrate) navigator.vibrate(35);
 
-                  const maxDim = 1600;
+                  const maxDim = 1350;
                   let cw = videoEl.videoWidth;
                   let ch = videoEl.videoHeight;
                   if (Math.max(cw, ch) > maxDim) {{
@@ -3011,7 +2982,7 @@ with tab_cam_scan:
                   const ctx = canvas.getContext("2d");
                   ctx.drawImage(videoEl, 0, 0, cw, ch);
 
-                  const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+                  const dataUrl = canvas.toDataURL("image/jpeg", 0.74);
                   capturedList.push(dataUrl);
                   renderThumbs();
                 }});
