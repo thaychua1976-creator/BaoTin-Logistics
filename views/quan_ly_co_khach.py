@@ -555,9 +555,9 @@ def xu_ly_anh_scan_a4(pil_img, rotation_deg=0, filter_mode="magic", crop_mode="a
 
 
 # ---------------------------------
-# --- GIẢI THUẬT CAMERA SCAN -> PDF (ĐỒNG BỘ HOÀN CHỈNH TỪ INDEX_5.HTML - TAB 5) ---
+# --- GIẢI THUẬT CAMERA SCAN -> PDF (BẢO TOÀN NÉT CHỮ MẢNH + MỘC ĐỎ + CHỮ KÝ) ---
 def _is_valid_document_quad_index(tl, tr, br, bl):
-    """Kiểm tra tính hợp lệ của 4 đỉnh giấy (isValidDocumentQuad trong index_5.html)."""
+    """Kiểm tra tính hợp lệ của 4 đỉnh giấy."""
     if not (tl and tr and br and bl):
         return False
     top_w = math.hypot(tr[0] - tl[0], tr[1] - tl[1])
@@ -565,12 +565,12 @@ def _is_valid_document_quad_index(tl, tr, br, bl):
     left_h = math.hypot(bl[0] - tl[0], bl[1] - tl[1])
     right_h = math.hypot(br[0] - tr[0], br[1] - tr[1])
 
-    if min(top_w, bot_w, left_h, right_h) < 20.0:
+    if min(top_w, bot_w, left_h, right_h) < 35.0:
         return False
 
     w_ratio = min(top_w, bot_w) / max(top_w, bot_w)
     h_ratio = min(left_h, right_h) / max(left_h, right_h)
-    if w_ratio < 0.72 or h_ratio < 0.72:
+    if w_ratio < 0.75 or h_ratio < 0.75:
         return False
 
     pts = [tl, tr, br, bl]
@@ -593,15 +593,15 @@ def _is_valid_document_quad_index(tl, tr, br, bl):
         mag = math.hypot(v1x, v1y) * math.hypot(v2x, v2y)
         cos_ang = (v1x * v2x + v1y * v2y) / max(1e-5, mag)
         deg = math.degrees(math.acos(max(-1.0, min(1.0, cos_ang))))
-        if deg < 62.0 or deg > 118.0:
+        if deg < 65.0 or deg > 115.0:
             return False
     return True
 
 
 def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
     """
-    Nhận diện 4 góc tài liệu theo giải thuật detectDocumentQuadFromImage trong index_5.html.
-    Trả về ((tl_x, tl_y), (tr_x, tr_y), (br_x, br_y), (bl_x, bl_y)) chuẩn hóa [0..1].
+    Nhận diện 4 góc tài liệu an toàn: chỉ cắt khi thực sự có nền tối xung quanh tờ giấy,
+    tránh cắt nhầm vào ô trắng bên trong trang chứng từ.
     """
     import numpy as np
     from collections import deque
@@ -612,7 +612,7 @@ def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
         return full_quad
 
     nat_w, nat_h = pil_img.size
-    max_side = 300
+    max_side = 320
     scale = min(1.0, max_side / max(1, max(nat_w, nat_h)))
     w = max(32, int(round(nat_w * scale)))
     h = max(32, int(round(nat_h * scale)))
@@ -624,16 +624,16 @@ def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
 
     if crop_mode == "content":
         sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
-        inner_mask = (lum[2:h - 2, 2:w - 2] < 175.0) | (sat[2:h - 2, 2:w - 2] > 38.0)
+        inner_mask = (lum[4:h - 4, 4:w - 4] < 170.0) | (sat[4:h - 4, 4:w - 4] > 36.0)
         ys, xs = np.where(inner_mask)
-        if len(xs) > 25:
-            min_x = int(xs.min()) + 2
-            max_x = int(xs.max()) + 2
-            min_y = int(ys.min()) + 2
-            max_y = int(ys.max()) + 2
-            if max_x > min_x + 10 and max_y > min_y + 10:
-                pad_x = max(4, int(round(w * 0.025)))
-                pad_y = max(4, int(round(h * 0.025)))
+        if len(xs) > 40:
+            min_x = int(xs.min()) + 4
+            max_x = int(xs.max()) + 4
+            min_y = int(ys.min()) + 4
+            max_y = int(ys.max()) + 4
+            if (max_x - min_x) > w * 0.25 and (max_y - min_y) > h * 0.25:
+                pad_x = max(6, int(round(w * 0.03)))
+                pad_y = max(6, int(round(h * 0.03)))
                 x0 = max(0.0, (min_x - pad_x) / float(w))
                 y0 = max(0.0, (min_y - pad_y) / float(h))
                 x1 = min(1.0, (max_x + pad_x) / float(w))
@@ -641,16 +641,17 @@ def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
                 return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
         return full_quad
 
-    # Chế độ 'auto': đo độ sáng viền ảnh ngoài
+    # Chế độ 'auto': chỉ cắt khi viền ảnh ngoài tối hơn đáng kể so với mặt giấy
     top_bot = np.concatenate([lum[0, :], lum[1, :], lum[h - 2, :], lum[h - 1, :]])
     left_right = np.concatenate([lum[2:h - 2, 0], lum[2:h - 2, 1], lum[2:h - 2, w - 2], lum[2:h - 2, w - 1]])
     border_vals = np.concatenate([top_bot, left_right])
     border_avg = float(np.mean(border_vals)) if border_vals.size > 0 else 255.0
 
-    if border_avg > 195.0:
+    # Nếu tờ giấy đã chiếm trọn khung hình (viền sáng > 150), giữ nguyên toàn khung để không cắt lẹm chữ
+    if border_avg > 150.0:
         return full_quad
 
-    paper_thresh = max(115.0, min(190.0, border_avg + 24.0))
+    paper_thresh = max(115.0, min(182.0, border_avg + 30.0))
     mask = (lum >= paper_thresh).astype(np.uint8)
     visited = np.zeros((h, w), dtype=np.uint8)
     best_comp = None
@@ -717,7 +718,9 @@ def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
 
     if best_comp is not None:
         area_ratio = best_comp["count"] / float(w * h)
-        if 0.22 <= area_ratio <= 0.96:
+        span_w = (best_comp["max_x"] - best_comp["min_x"]) / float(w)
+        span_h = (best_comp["max_y"] - best_comp["min_y"]) / float(h)
+        if 0.42 <= area_ratio <= 0.96 and span_w >= 0.55 and span_h >= 0.55:
             if _is_valid_document_quad_index(best_comp["tl"], best_comp["tr"], best_comp["br"], best_comp["bl"]):
                 return (
                     (best_comp["tl"][0] / w, best_comp["tl"][1] / h),
@@ -725,8 +728,8 @@ def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
                     (best_comp["br"][0] / w, best_comp["br"][1] / h),
                     (best_comp["bl"][0] / w, best_comp["bl"][1] / h),
                 )
-            pad_x = max(2, int(round(w * 0.01)))
-            pad_y = max(2, int(round(h * 0.01)))
+            pad_x = max(3, int(round(w * 0.015)))
+            pad_y = max(3, int(round(h * 0.015)))
             x0 = max(0.0, (best_comp["min_x"] - pad_x) / float(w))
             y0 = max(0.0, (best_comp["min_y"] - pad_y) / float(h))
             x1 = min(1.0, (best_comp["max_x"] + pad_x) / float(w))
@@ -736,11 +739,8 @@ def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
     return full_quad
 
 
-def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500, min_side=1850):
-    """
-    Nắn phẳng tứ giác 4 góc sang hình chữ nhật theo nội suy song tuyến tính của index_5.html.
-    Tự động nâng chuẩn độ phân giải (min_side) nếu ảnh chụp camera đầu vào thấp để tránh nhòe chữ.
-    """
+def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500):
+    """Nắn phẳng tứ giác 4 góc sang hình chữ nhật ở độ phân giải gốc (không phóng đại sớm gây nhòe)."""
     import numpy as np
 
     nat_h, nat_w, _ = src_arr.shape
@@ -757,13 +757,7 @@ def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500, min_side=1850):
     out_w = max(24, int(round((top_w + bot_w) * 0.5)))
     out_h = max(24, int(round((left_h + right_h) * 0.5)))
     longest = max(1, max(out_w, out_h))
-
-    if longest > max_side:
-        scale = float(max_side) / float(longest)
-    elif longest < min_side:
-        scale = min(3.0, float(min_side) / float(longest))
-    else:
-        scale = 1.0
+    scale = min(1.0, float(max_side) / float(longest))
 
     target_w = max(24, int(round(out_w * scale)))
     target_h = max(24, int(round(out_h * scale)))
@@ -801,8 +795,11 @@ def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500, min_side=1850):
     return np.clip(np.rint(out), 0.0, 255.0).astype(np.float32)
 
 
-def _loc_nhieu_giu_bien(arr, strength=0.26):
-    """Lọc nhiễu hạt bảo toàn biên nét (applyEdgePreservingDenoise trong index_5.html)."""
+def _loc_nhieu_giu_bien(arr, strength=0.18):
+    """
+    Chỉ làm mịn hạt nhiễu cảm biến siêu nhỏ trên nền giấy (ngưỡng diff < 16),
+    tuyệt đối KHÔNG chạm vào nét chữ mảnh hay đường kẻ bảng.
+    """
     import numpy as np
 
     h, w, _ = arr.shape
@@ -810,8 +807,8 @@ def _loc_nhieu_giu_bien(arr, strength=0.26):
         return arr
 
     padded = np.pad(arr, ((1, 1), (1, 1), (0, 0)), mode="edge")
-    sum_rgb = arr * 2.0
-    w_total = np.full((h, w, 1), 2.0, dtype=np.float32)
+    sum_rgb = arr * 3.0
+    w_total = np.full((h, w, 1), 3.0, dtype=np.float32)
 
     for dy in (-1, 0, 1):
         for dx in (-1, 0, 1):
@@ -823,7 +820,7 @@ def _loc_nhieu_giu_bien(arr, strength=0.26):
                 + np.abs(nb[:, :, 1] - arr[:, :, 1])
                 + np.abs(nb[:, :, 2] - arr[:, :, 2])
             )
-            wt = np.where(diff < 68.0, (1.0 - diff / 68.0) * float(strength), 0.0)[:, :, None]
+            wt = np.where(diff < 16.0, (1.0 - diff / 16.0) * float(strength), 0.0)[:, :, None]
             sum_rgb += nb * wt
             w_total += wt
 
@@ -835,8 +832,8 @@ def _loc_nhieu_giu_bien(arr, strength=0.26):
     return out
 
 
-def _khu_mo_unsharp(arr, amount=0.68):
-    """Khử mờ đa tỷ lệ 2 tầng chi tiết (applyDeblurUnsharpMask trong index_5.html)."""
+def _khu_mo_unsharp(arr, amount=0.95):
+    """Khử mờ & tăng độ sắc cạnh từng nét chữ (không bỏ sót nét mảnh)."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -872,11 +869,11 @@ def _khu_mo_unsharp(arr, amount=0.68):
 
     detail_fine = orig_in - fine_blur
     detail_med = orig_in - blur2_in
-    boost = detail_fine * (float(amount) * 0.65) + detail_med * (float(amount) * 0.75)
+    boost = detail_fine * (float(amount) * 0.85) + detail_med * (float(amount) * 0.65)
 
     out = arr.copy()
     out[1:h - 1, 1:w - 1] = np.where(
-        np.abs(detail_med) > 3.0,
+        (np.abs(detail_fine) > 1.2) | (np.abs(detail_med) > 1.8),
         np.clip(np.rint(orig_in + boost), 0.0, 255.0),
         orig_in,
     )
@@ -885,8 +882,8 @@ def _khu_mo_unsharp(arr, amount=0.68):
 
 def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
     """
-    Tính bản đồ chiếu sáng bề mặt giấy từng kênh R-G-B bằng bách phân vị thứ 88
-    trên lưới (gy x gx) + làm mượt 3x3 + nội suy song tuyến tính (computeLocalPaperColorGrids).
+    Tính bản đồ chiếu sáng mặt giấy bằng bách phân vị thứ 92 trên lưới (gy x gx)
+    để vùng chữ dày đặc không kéo tối nền ước lượng.
     """
     import numpy as np
 
@@ -904,11 +901,11 @@ def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
 
             patch = arr[y0:y1:step_y, x0:x1:step_x].reshape(-1, 3)
             if patch.shape[0] == 0:
-                raw_grid[cy, cx] = 242.0
+                raw_grid[cy, cx] = 245.0
             else:
-                p_idx = min(patch.shape[0] - 1, int(patch.shape[0] * 0.88))
+                p_idx = min(patch.shape[0] - 1, int(patch.shape[0] * 0.92))
                 sorted_patch = np.partition(patch, p_idx, axis=0)
-                raw_grid[cy, cx] = np.maximum(95.0, sorted_patch[p_idx])
+                raw_grid[cy, cx] = np.maximum(90.0, sorted_patch[p_idx])
 
     smooth_grid = np.zeros_like(raw_grid)
     w_sum = np.zeros((gy, gx, 1), dtype=np.float32)
@@ -953,78 +950,71 @@ def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
 
 def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoise_level="balanced"):
     """
-    Khử bóng đổ và làm sạch tàn dư nền giấy theo giải thuật cleanPaperResidueAndShadows
-    trong index_5.html: giữ mộc đỏ tươi, mực ký xanh, nét chữ đậm và xóa sạch bóng nền.
+    Khử bóng đổ nền giấy và kéo đậm toàn bộ nét chữ (kể cả chữ nhỏ bị nhạt màu do camera),
+    giữ nguyên màu mộc đỏ tươi và chữ ký xanh.
     """
     import numpy as np
 
-    h, w, _ = arr.shape
-    bg = fine_bg * 0.68 + coarse_bg * 0.32
-    norm = np.minimum(255.0, (arr * 255.0) / np.maximum(95.0, bg))
+    bg = fine_bg * 0.65 + coarse_bg * 0.35
+    norm = np.minimum(255.0, (arr * 255.0) / np.maximum(90.0, bg))
 
     nr, ng, nb = norm[:, :, 0], norm[:, :, 1], norm[:, :, 2]
     lum = 0.299 * nr + 0.587 * ng + 0.114 * nb
     redness = nr - np.maximum(ng, nb)
-    blueness = nb - nr
+    blueness = nb - np.maximum(nr, ng)
     sat = np.maximum(np.maximum(nr, ng), nb) - np.minimum(np.minimum(nr, ng), nb)
 
-    ink_mask = np.zeros((h, w), dtype=np.uint8)
-
     if filter_mode == "bw":
-        bw_val = np.where(lum < 170.0, np.maximum(0.0, (lum - 48.0) * 1.15), 255.0)
-        nr = ng = nb = bw_val
-        ink_mask = np.where(bw_val < 232.0, 1, 0).astype(np.uint8)
-    elif filter_mode == "color-doc":
-        is_bg = (lum > 224.0) & (sat < 34.0)
-        nr = np.where(is_bg, 255.0, nr)
-        ng = np.where(is_bg, 255.0, ng)
-        nb = np.where(is_bg, 255.0, nb)
-        ink_mask = np.where(is_bg, 0, 1).astype(np.uint8)
-    else:
-        is_red_stamp = (redness > 20.0) & (nr > 90.0)
-        is_blue_ink = (~is_red_stamp) & (blueness > 18.0) & (nb > 72.0)
-        is_dark_ink = (~is_red_stamp) & (~is_blue_ink) & (lum < 176.0)
-        is_clean_bg = (~is_red_stamp) & (~is_blue_ink) & (~is_dark_ink) & (lum >= 198.0) & (sat < 42.0)
+        # Đường cong gamma kéo đậm mọi nét chữ dưới ngưỡng nền 232, không tẩy trắng nét mảnh
+        gamma_bw = 2.25 if denoise_level == "strong" else (1.75 if denoise_level == "soft" else 2.0)
+        bw_norm = np.clip((lum - 52.0) / (232.0 - 52.0), 0.0, 1.0)
+        bw_val = np.where(lum >= 232.0, 255.0, np.power(bw_norm, gamma_bw) * 255.0)
+        out = np.stack([bw_val, bw_val, bw_val], axis=-1)
+        return np.clip(np.rint(out), 0.0, 255.0)
 
-        nr = np.where(is_red_stamp, np.minimum(255.0, nr * 1.07 + 10.0), nr)
-        ng = np.where(is_red_stamp, np.maximum(0.0, ng * 0.70), ng)
-        nb = np.where(is_red_stamp, np.maximum(0.0, nb * 0.70), nb)
+    if filter_mode == "color-doc":
+        is_bg = (lum >= 234.0) & (sat < 30.0)
+        nr = np.where(is_bg, 255.0, np.clip((nr - 12.0) * 1.05, 0.0, 255.0))
+        ng = np.where(is_bg, 255.0, np.clip((ng - 12.0) * 1.05, 0.0, 255.0))
+        nb = np.where(is_bg, 255.0, np.clip((nb - 12.0) * 1.05, 0.0, 255.0))
+        out = np.stack([nr, ng, nb], axis=-1)
+        return np.clip(np.rint(out), 0.0, 255.0)
 
-        nr = np.where(is_blue_ink, np.maximum(0.0, nr * 0.76), nr)
-        ng = np.where(is_blue_ink, np.maximum(0.0, ng * 0.86), ng)
-        nb = np.where(is_blue_ink, np.minimum(255.0, nb * 1.08 + 8.0), nb)
+    # Chế độ Scan Chuẩn ("magic"): bảo toàn mộc đỏ, mực ký xanh & kéo đậm nét chữ đen/xám
+    is_red_stamp = (redness > 16.0) & (nr > 75.0)
+    is_blue_ink = (~is_red_stamp) & (blueness > 16.0) & (nb > 65.0)
+    is_neutral = (~is_red_stamp) & (~is_blue_ink)
 
-        contrast = np.clip((lum - 46.0) * 1.24, 0.0, 255.0)
-        ratio = np.where(lum > 1.0, contrast / lum, 0.0)
-        nr = np.where(is_dark_ink, np.minimum(255.0, nr * ratio), nr)
-        ng = np.where(is_dark_ink, np.minimum(255.0, ng * ratio), ng)
-        nb = np.where(is_dark_ink, np.minimum(255.0, nb * ratio), nb)
+    # 1. Mộc đỏ tươi
+    nr_red = np.minimum(255.0, nr * 1.08 + 8.0)
+    ng_red = np.maximum(0.0, ng * 0.68)
+    nb_red = np.maximum(0.0, nb * 0.68)
 
-        nr = np.where(is_clean_bg, 255.0, nr)
-        ng = np.where(is_clean_bg, 255.0, ng)
-        nb = np.where(is_clean_bg, 255.0, nb)
+    # 2. Mực ký xanh
+    nr_blue = np.maximum(0.0, nr * 0.72)
+    ng_blue = np.maximum(0.0, ng * 0.84)
+    nb_blue = np.minimum(255.0, nb * 1.10 + 8.0)
 
-        is_definite_ink = is_red_stamp | is_blue_ink | is_dark_ink
-        ink_mask = np.where(is_definite_ink, 1, np.where(is_clean_bg, 0, 2)).astype(np.uint8)
+    # 3. Văn bản & đường kẻ: làm trắng nền >= 232, kéo đậm toàn bộ nét chữ < 232 theo đường cong lũy thừa
+    gamma_val = 2.20 if denoise_level == "strong" else (1.70 if denoise_level == "soft" else 1.95)
+    t = np.clip((lum - 54.0) / (232.0 - 54.0), 0.0, 1.0)
+    clean_lum = np.where(lum >= 232.0, 255.0, np.power(t, gamma_val) * 255.0)
+    ratio = np.where(lum > 1.0, clean_lum / lum, 0.0)
 
-    radius = 2 if denoise_level == "strong" else 1
-    definite_bool = ink_mask == 1
-    padded_def = np.pad(definite_bool, radius, mode="constant", constant_values=False)
-    has_near_ink = np.zeros((h, w), dtype=bool)
-    for dy in range(-radius, radius + 1):
-        for dx in range(-radius, radius + 1):
-            has_near_ink |= padded_def[radius + dy: radius + dy + h, radius + dx: radius + dx + w]
+    nr_neu = np.where(lum >= 232.0, 255.0, np.minimum(255.0, nr * ratio))
+    ng_neu = np.where(lum >= 232.0, 255.0, np.minimum(255.0, ng * ratio))
+    nb_neu = np.where(lum >= 232.0, 255.0, np.minimum(255.0, nb * ratio))
 
-    keep_pixel = (ink_mask == 1) | ((ink_mask == 2) & has_near_ink)
-    out = np.empty_like(arr)
-    out[:, :, 0] = np.clip(np.rint(np.where(keep_pixel, nr, 255.0)), 0.0, 255.0)
-    out[:, :, 1] = np.clip(np.rint(np.where(keep_pixel, ng, 255.0)), 0.0, 255.0)
-    out[:, :, 2] = np.clip(np.rint(np.where(keep_pixel, nb, 255.0)), 0.0, 255.0)
-    return out
+    out_r = np.where(is_red_stamp, nr_red, np.where(is_blue_ink, nr_blue, nr_neu))
+    out_g = np.where(is_red_stamp, ng_red, np.where(is_blue_ink, ng_blue, ng_neu))
+    out_b = np.where(is_red_stamp, nb_red, np.where(is_blue_ink, nb_blue, nb_neu))
+
+    out = np.stack([out_r, out_g, out_b], axis=-1)
+    return np.clip(np.rint(out), 0.0, 255.0)
 
 
 def _can_thang_trang_scan(pil_img):
-    """Tự động đo và cân thẳng góc nghiêng trang tài liệu (autoDeskewCanvas trong index_5.html)."""
+    """Tự động đo và cân thẳng góc nghiêng trang tài liệu."""
     import numpy as np
     from PIL import Image
 
@@ -1055,7 +1045,7 @@ def _can_thang_trang_scan(pil_img):
             if vals.size == 0:
                 raw_g[cy, cx] = 240.0
             else:
-                p_idx = min(vals.size - 1, int(vals.size * 0.88))
+                p_idx = min(vals.size - 1, int(vals.size * 0.90))
                 raw_g[cy, cx] = max(100.0, float(np.partition(vals, p_idx)[p_idx]))
 
     smooth_g = np.zeros_like(raw_g)
@@ -1100,7 +1090,7 @@ def _can_thang_trang_scan(pil_img):
     v_grad = np.abs(norm_lum[4:h - 2, 3:w - 3] - norm_lum[2:h - 4, 3:w - 3])
     h_grad = np.abs(norm_lum[3:h - 3, 4:w - 2] - norm_lum[3:h - 3, 2:w - 4])
 
-    edge_mask = in_circle & (v_grad > 38.0) & (v_grad > h_grad * 1.15) & (center_lum < 225.0)
+    edge_mask = in_circle & (v_grad > 34.0) & (v_grad > h_grad * 1.15) & (center_lum < 228.0)
     edge_x = dx_arr[edge_mask]
     edge_y = dy_arr[edge_mask]
 
@@ -1156,15 +1146,12 @@ def _xu_ly_camera_scan_theo_index(
     max_side=2500
 ):
     """
-    Quy trình xử lý ảnh Camera Scan -> PDF đồng bộ hoàn toàn với Tab 5 của index_5.html:
-    1. Nhận diện & cắt nắn 4 góc tài liệu (auto / content / full), tự nâng chuẩn độ phân giải
-       nếu ảnh đầu vào thấp (< 1850px) để giữ sắc nét nét chữ.
-    2. Cân thẳng góc nghiêng tự động (autoDeskewCanvas) & xoay góc tinh chỉnh trước bước làm nét cuối.
-    3. Lọc nhiễu giữ biên (applyEdgePreservingDenoise).
-    4. Khử mờ đa tỷ lệ lần 1 (applyDeblurUnsharpMask).
-    5. Ước lượng nền sáng 2 tỷ lệ (lưới 56x72 + 18x24, bách phân vị 88) & khử bóng đổ,
-       giữ nguyên dấu mộc đỏ tươi và mực ký xanh (cleanPaperResidueAndShadows).
-    6. Khử mờ làm nét bổ sung lần 2 (deblurAmount * 0.45) + tăng nét vi biên cuối.
+    Quy trình xử lý Camera Scan -> PDF chống nhòe & bảo toàn toàn bộ chữ nhỏ:
+    1. Cắt khung giấy an toàn (không cắt nhầm vào ô trắng nội dung).
+    2. Cân thẳng góc nghiêng trước khi làm nét.
+    3. Xử lý làm nét & chuẩn hóa nền giấy ngay ở độ phân giải gốc (không phóng to sớm).
+    4. Kéo đậm nét chữ mảnh theo đường cong gamma, giữ nguyên mộc đỏ tươi & chữ ký xanh.
+    5. Nâng chuẩn độ phân giải xuất PDF (LANCZOS) và tăng nét vi biên cuối cùng.
     """
     import numpy as np
     from PIL import Image, ImageOps, ImageFilter
@@ -1180,26 +1167,19 @@ def _xu_ly_camera_scan_theo_index(
         and abs(quad[3][0]) < 1e-5 and abs(quad[3][1] - 1.0) < 1e-5
     )
 
-    min_target_side = min(max_side, 1850)
-
     if is_full_quad:
         longest = max(1, max(nat_w, nat_h))
         if longest > max_side:
             scale = float(max_side) / float(longest)
-        elif longest < min_target_side:
-            scale = min(3.0, float(min_target_side) / float(longest))
-        else:
-            scale = 1.0
-
-        target_w = max(24, int(round(nat_w * scale)))
-        target_h = max(24, int(round(nat_h * scale)))
-        if target_w != nat_w or target_h != nat_h:
-            warped_pil = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+            warped_pil = img.resize(
+                (max(24, int(round(nat_w * scale))), max(24, int(round(nat_h * scale)))),
+                Image.Resampling.LANCZOS
+            )
         else:
             warped_pil = img
     else:
         src_arr = np.asarray(img, dtype=np.float32)
-        warped_arr = _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=max_side, min_side=min_target_side)
+        warped_arr = _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=max_side)
         warped_pil = Image.fromarray(warped_arr.astype(np.uint8), mode="RGB")
 
     detected_skew = 0.0
@@ -1215,16 +1195,22 @@ def _xu_ly_camera_scan_theo_index(
         )
 
     work_arr = np.asarray(warped_pil, dtype=np.float32).copy()
+    cur_longest = max(work_arr.shape[0], work_arr.shape[1])
+    is_low_res_cam = cur_longest < 1200
 
     if filter_mode != "original":
-        denoise_strength = 0.35 if denoise_level == "strong" else (0.18 if denoise_level == "soft" else 0.26)
-        deblur_amount = 0.92 if denoise_level == "strong" else (0.42 if denoise_level == "soft" else 0.68)
+        # Nếu ảnh từ st.camera_input (640x480), tắt làm mịn để giữ từng pixel chữ và tăng cường làm nét
+        if is_low_res_cam:
+            deblur_amount = 1.35
+        else:
+            denoise_strength = 0.22 if denoise_level == "strong" else (0.10 if denoise_level == "soft" else 0.16)
+            deblur_amount = 1.15 if denoise_level == "strong" else (0.70 if denoise_level == "soft" else 0.95)
+            work_arr = _loc_nhieu_giu_bien(work_arr, strength=denoise_strength)
 
-        work_arr = _loc_nhieu_giu_bien(work_arr, strength=denoise_strength)
         work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount)
 
-        fine_bg = _tinh_luoi_nen_giay_2_ty_le(work_arr, gx=56, gy=72)
-        coarse_bg = _tinh_luoi_nen_giay_2_ty_le(work_arr, gx=18, gy=24)
+        fine_bg = _tinh_luoi_nen_giay_2_ty_le(work_arr, gx=48, gy=64)
+        coarse_bg = _tinh_luoi_nen_giay_2_ty_le(work_arr, gx=16, gy=22)
 
         work_arr = _lam_sach_nen_va_bong_do(
             work_arr,
@@ -1233,13 +1219,24 @@ def _xu_ly_camera_scan_theo_index(
             filter_mode=filter_mode,
             denoise_level=denoise_level,
         )
-        work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount * 0.45)
+        work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount * 0.55)
 
     res_img = Image.fromarray(np.clip(np.rint(work_arr), 0, 255).astype(np.uint8), mode="RGB")
 
+    # Nâng chuẩn kích thước trang PDF ở bước cuối để chữ không bị răng cưa khi in
+    min_export_side = min(max_side, 1800)
+    w_now, h_now = res_img.size
+    long_now = max(1, max(w_now, h_now))
+    if long_now < min_export_side:
+        up_scale = min(2.8, float(min_export_side) / float(long_now))
+        res_img = res_img.resize(
+            (int(round(w_now * up_scale)), int(round(h_now * up_scale))),
+            Image.Resampling.LANCZOS
+        )
+
     if filter_mode != "original":
-        sharp_pct = 135 if denoise_level == "strong" else (85 if denoise_level == "soft" else 110)
-        res_img = res_img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=sharp_pct, threshold=3))
+        sharp_pct = 150 if (is_low_res_cam or denoise_level == "strong") else (95 if denoise_level == "soft" else 120)
+        res_img = res_img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=sharp_pct, threshold=2))
 
     norm_rot = int(rotation_deg) % 360
     if norm_rot != 0:
@@ -2288,13 +2285,13 @@ with tab_scan_co:
 
 
 # ==========================================
-# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (VIẾT LẠI ĐỒNG BỘ HOÀN TOÀN VỚI TAB 5 INDEX_5.HTML)
+# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (BẢO TOÀN NÉT CHỮ MẢNH + MỘC ĐỎ + CHỮ KÝ)
 # ==========================================
 with tab_cam_scan:
-    st.markdown("#### 📷 Camera Scan Tài Liệu Hoặc Ảnh Sang PDF (Chuẩn Index 5)")
+    st.markdown("#### 📷 Camera Scan Tài Liệu Hoặc Ảnh Sang PDF")
     st.caption(
-        "Chụp trực tiếp từ camera hoặc nạp ảnh chứng từ. Hệ thống tự động nhận diện viền giấy A4, nâng chuẩn độ phân giải, "
-        "lọc nhiễu giữ biên, khử mờ đa tỷ lệ, xóa bóng đổ nền giấy 2 tầng lưới nhưng vẫn giữ nguyên mộc đỏ tươi & mực ký sắc nét."
+        "Trên điện thoại hãy bấm khung 'Chụp Bằng Camera Máy (HD)' và chọn 'Chụp ảnh' để lấy nét tự động độ phân giải gốc. "
+        "Hệ thống làm trắng nền giấy, kéo đậm toàn bộ chữ in nhỏ và giữ nguyên mộc đỏ tươi & chữ ký xanh."
     )
 
     @st.fragment
@@ -2312,14 +2309,14 @@ with tab_cam_scan:
         if "cam_scan_show_live_cam" not in st.session_state:
             st.session_state["cam_scan_show_live_cam"] = False
 
-        # 1. THANH NẠP ẢNH / CAMERA (Ưu tiên Camera gốc độ phân giải cao như Tab 5 index_5.html)
+        # 1. THANH NẠP ẢNH / CAMERA (Ưu tiên Camera gốc độ phân giải cao)
         col_src1, col_src2 = st.columns([1.45, 1.0])
         with col_src1:
             uploaded_cam_files = st.file_uploader(
                 "📸 Chụp Bằng Camera Máy (HD) / Thêm Nhiều Ảnh Từ Máy",
                 type=["jpg", "jpeg", "png", "webp"],
                 accept_multiple_files=True,
-                help="Trên điện thoại bấm vào đây và chọn 'Chụp ảnh' để lấy độ phân giải gốc 12MP–48MP từ cảm biến camera, hoặc chọn nhiều ảnh cùng lúc.",
+                help="Trên điện thoại bấm vào đây -> chọn 'Chụp ảnh' để lấy nét tự động độ phân giải cao (12MP–48MP), hoặc chọn nhiều ảnh từ thư viện.",
                 key=f"cam_upload_files_{st.session_state['cam_scan_widget_key']}"
             )
             if uploaded_cam_files:
@@ -2342,12 +2339,13 @@ with tab_cam_scan:
 
         with col_src2:
             st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
-            toggle_lbl = "❌ Tắt Camera Quét Trực Tiếp" if st.session_state["cam_scan_show_live_cam"] else "🎥 Mở Camera Quét Trực Tiếp (Webcam)"
+            toggle_lbl = "❌ Tắt Camera Nhanh Trình Duyệt" if st.session_state["cam_scan_show_live_cam"] else "🎥 Mở Camera Nhanh Trình Duyệt (Webcam)"
             if st.button(toggle_lbl, use_container_width=True, key="btn_toggle_cam_live_widget"):
                 st.session_state["cam_scan_show_live_cam"] = not st.session_state["cam_scan_show_live_cam"]
                 st.rerun()
 
             if st.session_state["cam_scan_show_live_cam"]:
+                st.caption("⚠️ Camera trình duyệt chỉ chụp 640×480 px (phù hợp chứng từ chữ to). Với chứng từ chữ nhỏ nên dùng nút bên trái.")
                 cam_photo = st.camera_input(
                     "Canh tài liệu thẳng trong khung & bấm chụp:",
                     key=f"cam_input_live_{st.session_state['cam_scan_widget_key']}"
@@ -2366,9 +2364,9 @@ with tab_cam_scan:
                         })
                         st.toast(f"✅ Đã chụp & thêm Trang {len(st.session_state['cam_scan_pages'])}!")
 
-        # 2. CẤU HÌNH LỌC NHIỄU, KHỬ MỜ, XÓA BÓNG & XUẤT PDF (Đồng bộ 6 mục từ Tab 5 index_5.html)
+        # 2. CẤU HÌNH XỬ LÝ & XUẤT PDF
         with st.container(border=True):
-            st.markdown("**🪄 Cấu Hình Lọc Nhiễu, Khử Mờ, Xóa Bóng & Xuất PDF**")
+            st.markdown("**🪄 Cấu Hình Xử Lý Ảnh Scan & Xuất PDF**")
             c_cfg1, c_cfg2, c_cfg3 = st.columns([1.4, 1.3, 1.3])
             cam_filter_label = c_cfg1.selectbox(
                 "Chế độ xử lý tài liệu:",
@@ -2390,18 +2388,18 @@ with tab_cam_scan:
             cam_filter_mode = cam_filter_map[cam_filter_label]
 
             cam_denoise_label = c_cfg2.selectbox(
-                "Mức lọc nhiễu & khử mờ:",
+                "Độ đậm nét chữ & khử mờ:",
                 [
-                    "Cân bằng (Khử nhòe, giữ nét chữ ký mảnh)",
-                    "Mạnh (Ảnh chụp thiếu sáng / bóng đậm)",
+                    "Cân bằng (Giữ rõ nét chữ mảnh)",
+                    "Đậm nét (Ảnh chụp thiếu sáng / chữ mờ)",
                     "Nhẹ (Ảnh chụp sẵn độ nét cao)"
                 ],
                 index=0,
                 key="cam_scan_denoise_level"
             )
             cam_denoise_map = {
-                "Cân bằng (Khử nhòe, giữ nét chữ ký mảnh)": "balanced",
-                "Mạnh (Ảnh chụp thiếu sáng / bóng đậm)": "strong",
+                "Cân bằng (Giữ rõ nét chữ mảnh)": "balanced",
+                "Đậm nét (Ảnh chụp thiếu sáng / chữ mờ)": "strong",
                 "Nhẹ (Ảnh chụp sẵn độ nét cao)": "soft"
             }
             cam_denoise_level = cam_denoise_map[cam_denoise_label]
@@ -2518,10 +2516,12 @@ with tab_cam_scan:
                         with st.container(border=True):
                             pil_raw_item = ImageOps.exif_transpose(Image.open(io.BytesIO(item["bytes"]))).convert("RGB")
                             orig_w_i, orig_h_i = pil_raw_item.size
-                            low_res_tag = " ⚠️" if max(orig_w_i, orig_h_i) < 1000 else ""
+                            is_low_res = max(orig_w_i, orig_h_i) < 1000
+                            low_res_tag = " ⚠️" if is_low_res else ""
                             st.caption(f"Trang {p_idx + 1} • {orig_w_i}×{orig_h_i}{low_res_tag} • Xoay: {item['rot']}°")
+                            if is_low_res:
+                                st.warning("Ảnh độ phân giải thấp (640×480). Trên điện thoại nên chọn 'Chụp ảnh' trong khung tải ảnh để nét hơn.")
 
-                            # Tạo bản xem trước đã xử lý scan sắc nét (max_side=1100 để mượt & rõ nét)
                             eff_crop = item.get("crop_mode_override") or cam_crop_mode
                             prev_clean, _ = _xu_ly_camera_scan_theo_index(
                                 pil_raw_item,
@@ -2531,7 +2531,7 @@ with tab_cam_scan:
                                 crop_mode=eff_crop,
                                 auto_deskew=cam_auto_deskew,
                                 fine_angle_deg=cam_fine_angle,
-                                max_side=1100
+                                max_side=1200
                             )
                             st.image(prev_clean, use_container_width=True)
 
@@ -2568,7 +2568,7 @@ with tab_cam_scan:
                 st.rerun()
 
             if st.button("📄 XUẤT FILE PDF TỪ CAMERA SCAN", type="primary", use_container_width=True):
-                with st.spinner("⏳ Đang quét khung A4, nâng nét, lọc nhiễu giữ biên, khử bóng đổ & đóng gói PDF..."):
+                with st.spinner("⏳ Đang xử lý tăng nét chữ, khử bóng đổ, giữ mộc đỏ & đóng gói PDF..."):
                     try:
                         pdf = FPDF(unit="mm")
                         pdf.set_auto_page_break(auto=False)
@@ -2620,7 +2620,6 @@ with tab_cam_scan:
                             off_y = float(cam_margin_mm) + (avail_h - draw_h) / 2.0
 
                             tmp_path = os.path.join(temp_dir, f"cam_scan_out_{idx}_{int(time.time())}.jpg")
-                            # subsampling=0 (4:4:4) giữ nguyên độ phân giải màu mộc đỏ & chữ xanh, không bị nhòe
                             clean_page.save(tmp_path, format="JPEG", quality=jpeg_q_cam, subsampling=0, optimize=True)
                             pdf.image(tmp_path, x=off_x, y=off_y, w=draw_w, h=draw_h)
                             try:
