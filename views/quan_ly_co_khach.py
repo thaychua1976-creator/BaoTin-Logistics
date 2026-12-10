@@ -2422,7 +2422,7 @@ with tab_scan_co:
 
 
 # ==========================================
-# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (NÚT CHỤP CAMERA GỐC ĐIỆN THOẠI HOẠT ĐỘNG TRỰC TIẾP)
+# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (MỞ THẲNG CAMERA SAU TRÊN ĐIỆN THOẠI)
 # ==========================================
 with tab_cam_scan:
     st.markdown("#### 📷 Camera Scan Tài Liệu Hoặc Ảnh Sang PDF")
@@ -2433,6 +2433,7 @@ with tab_cam_scan:
 
     @st.fragment
     def vung_camera_scan_tai_lieu():
+        import streamlit.components.v1 as components
         from PIL import Image, ImageOps
         from fpdf import FPDF
 
@@ -2442,33 +2443,106 @@ with tab_cam_scan:
             st.session_state["cam_scan_seen_hashes"] = set()
         if "cam_scan_widget_key" not in st.session_state:
             st.session_state["cam_scan_widget_key"] = 0
+        if "cam_shot_key" not in st.session_state:
+            st.session_state["cam_shot_key"] = 0
         if "cam_scan_show_live_cam" not in st.session_state:
             st.session_state["cam_scan_show_live_cam"] = False
 
-        # 1. NÚT CHỤP CAMERA GỐC ĐIỆN THOẠI + CHỌN ẢNH TỪ THƯ VIỆN
-        native_cam_btn = _get_native_camera_component()
-        cam_capture_payload = native_cam_btn(key=f"native_cam_btn_{st.session_state['cam_scan_widget_key']}")
+        # 1. NÚT CHỤP CAMERA GỐC ĐIỆN THOẠI (MỞ THẲNG CAMERA SAU, KHÔNG DÙNG DECLARE_COMPONENT)
+        cam_shot = st.file_uploader(
+            "📸 CHỤP BẰNG CAMERA ĐIỆN THOẠI (HD)",
+            type=["jpg", "jpeg", "png", "webp"],
+            accept_multiple_files=False,
+            key=f"native_cam_shot_{st.session_state['cam_shot_key']}"
+        )
 
-        if isinstance(cam_capture_payload, dict) and cam_capture_payload.get("capture_id"):
-            cap_id = cam_capture_payload["capture_id"]
-            if cap_id not in st.session_state["cam_scan_seen_hashes"]:
-                st.session_state["cam_scan_seen_hashes"].add(cap_id)
-                data_url = cam_capture_payload.get("data_url", "")
-                if "," in data_url:
-                    try:
-                        b64_part = data_url.split(",", 1)[1]
-                        img_bytes = base64.b64decode(b64_part)
-                        st.session_state["cam_scan_pages"].append({
-                            "name": cam_capture_payload.get("name", f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg"),
-                            "bytes": img_bytes,
-                            "rot": 0,
-                            "fine_angle": 0.0,
-                            "crop_mode_override": None
-                        })
-                        st.toast(f"✅ Đã chụp & thêm Trang {len(st.session_state['cam_scan_pages'])}!")
-                    except Exception as dec_err:
-                        st.error(f"Lỗi giải mã ảnh từ camera: {dec_err}")
+        # Tự động gắn capture="environment" & biến uploader trên thành nút bấm xanh chuẩn iOS Safari / Android Chrome
+        components.html(
+            f"""
+            <!-- shot_run_{st.session_state['cam_shot_key']} -->
+            <script>
+            (function() {{
+              const doc = window.parent.document;
+              function patchCameraUploader() {{
+                const uploaders = doc.querySelectorAll('div[data-testid="stFileUploader"]');
+                uploaders.forEach(function(up) {{
+                  if (!up.innerText || !up.innerText.includes("CHỤP BẰNG CAMERA ĐIỆN THOẠI")) return;
 
+                  const inp = up.querySelector('input[type="file"]');
+                  if (inp) {{
+                    if (inp.getAttribute("capture") !== "environment") {{
+                      inp.setAttribute("capture", "environment");
+                    }}
+                    if (inp.getAttribute("accept") !== "image/*") {{
+                      inp.setAttribute("accept", "image/*");
+                    }}
+                    inp.removeAttribute("multiple");
+                  }}
+
+                  const lbl = up.querySelector('label[data-testid="stWidgetLabel"]');
+                  if (lbl) lbl.style.display = "none";
+
+                  const dz = up.querySelector('section[data-testid="stFileUploaderDropzone"]');
+                  if (dz && !dz.dataset.camStyled) {{
+                    dz.dataset.camStyled = "1";
+                    dz.style.background = "linear-gradient(135deg, #0b5394 0%, #1976d2 100%)";
+                    dz.style.border = "none";
+                    dz.style.borderRadius = "10px";
+                    dz.style.padding = "12px 16px";
+                    dz.style.minHeight = "52px";
+                    dz.style.display = "flex";
+                    dz.style.alignItems = "center";
+                    dz.style.justifyContent = "center";
+                    dz.style.cursor = "pointer";
+                    dz.style.boxShadow = "0 3px 10px rgba(11, 83, 148, 0.28)";
+
+                    const instr = dz.querySelector('div[data-testid="stFileUploaderDropzoneInstructions"]');
+                    if (instr) instr.style.display = "none";
+
+                    const btn = dz.querySelector("button");
+                    if (btn) {{
+                      btn.textContent = "📸 CHỤP BẰNG CAMERA ĐIỆN THOẠI (HD)";
+                      btn.style.background = "transparent";
+                      btn.style.border = "none";
+                      btn.style.color = "#ffffff";
+                      btn.style.fontSize = "16px";
+                      btn.style.fontWeight = "700";
+                      btn.style.width = "100%";
+                      btn.style.boxShadow = "none";
+                      btn.style.padding = "0";
+                    }}
+                  }}
+                }});
+              }}
+
+              patchCameraUploader();
+              if (!window.parent.__baotinCamObserver) {{
+                window.parent.__baotinCamObserver = new MutationObserver(patchCameraUploader);
+                window.parent.__baotinCamObserver.observe(doc.body, {{ childList: true, subtree: true }});
+              }}
+            }})();
+            </script>
+            """,
+            height=0,
+        )
+
+        if cam_shot is not None:
+            shot_bytes = cam_shot.getvalue()
+            shot_hash = hashlib.md5(shot_bytes).hexdigest()
+            if shot_hash not in st.session_state["cam_scan_seen_hashes"]:
+                st.session_state["cam_scan_seen_hashes"].add(shot_hash)
+                st.session_state["cam_scan_pages"].append({
+                    "name": cam_shot.name or f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
+                    "bytes": shot_bytes,
+                    "rot": 0,
+                    "fine_angle": 0.0,
+                    "crop_mode_override": None
+                })
+                st.session_state["cam_shot_key"] += 1
+                st.toast(f"✅ Đã chụp & thêm Trang {len(st.session_state['cam_scan_pages'])}!")
+                st.rerun()
+
+        # 2. CHỌN NHIỀU ẢNH TỪ THƯ VIỆN HOẶC MỞ WEBCAM LAPTOP
         col_src1, col_src2 = st.columns([1.45, 1.0])
         with col_src1:
             uploaded_cam_files = st.file_uploader(
@@ -2521,7 +2595,7 @@ with tab_cam_scan:
                         })
                         st.toast(f"✅ Đã chụp & thêm Trang {len(st.session_state['cam_scan_pages'])}!")
 
-        # 2. CẤU HÌNH XỬ LÝ & XUẤT PDF
+        # 3. CẤU HÌNH XỬ LÝ & XUẤT PDF
         with st.container(border=True):
             st.markdown("**🪄 Cấu Hình Xử Lý Ảnh Scan & Xuất PDF**")
             c_cfg1, c_cfg2, c_cfg3 = st.columns([1.4, 1.3, 1.3])
@@ -2637,7 +2711,7 @@ with tab_cam_scan:
                 key="cam_scan_margin"
             )
 
-        # 3. QUẢN LÝ DANH SÁCH TRANG TRONG FILE PDF
+        # 4. QUẢN LÝ DANH SÁCH TRANG TRONG FILE PDF
         pages = st.session_state["cam_scan_pages"]
         if pages:
             st.divider()
@@ -2658,6 +2732,7 @@ with tab_cam_scan:
                 st.session_state["cam_pdf_bytes"] = None
                 st.session_state["cam_preview_pairs"] = []
                 st.session_state["cam_scan_widget_key"] += 1
+                st.session_state["cam_shot_key"] += 1
                 st.rerun()
 
             c_bar4.markdown(f"**📑 Danh sách Trang Trong File PDF ({len(pages)} trang):**")
