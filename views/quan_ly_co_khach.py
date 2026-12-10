@@ -957,12 +957,17 @@ def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500):
 
 
 def _loc_nhieu_giu_bien(arr, strength=0.16):
-    """Chỉ làm mịn hạt nhiễu cảm biến siêu nhỏ trên nền giấy, giữ nguyên nét chữ mảnh."""
+    """Làm mịn hạt nhiễu và vệt mờ nhẹ trên nền giấy sáng, giữ nguyên nét chữ mảnh và con dấu."""
     import numpy as np
 
     h, w, _ = arr.shape
     if strength <= 0.0 or w < 4 or h < 4:
         return arr
+
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+    is_paper_zone = (lum > 155.0) & (sat < 30.0)
 
     padded = np.pad(arr, ((1, 1), (1, 1), (0, 0)), mode="edge")
     sum_rgb = arr * 3.0
@@ -978,7 +983,9 @@ def _loc_nhieu_giu_bien(arr, strength=0.16):
                 + np.abs(nb[:, :, 1] - arr[:, :, 1])
                 + np.abs(nb[:, :, 2] - arr[:, :, 2])
             )
-            wt = np.where(diff < 16.0, (1.0 - diff / 16.0) * float(strength), 0.0)[:, :, None]
+            max_diff = np.where(is_paper_zone, 28.0, 15.0)
+            eff_str = np.where(is_paper_zone, float(strength) * 1.65, float(strength))
+            wt = np.where(diff < max_diff, (1.0 - diff / max_diff) * eff_str, 0.0)[:, :, None]
             sum_rgb += nb * wt
             w_total += wt
 
@@ -991,7 +998,7 @@ def _loc_nhieu_giu_bien(arr, strength=0.16):
 
 
 def _khu_mo_unsharp(arr, amount=0.95):
-    """Khử mờ & tăng độ sắc cạnh từng nét chữ."""
+    """Khử mờ & tăng độ sắc cạnh từng nét chữ (không khuếch đại nhiễu trên nền trắng)."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -1027,11 +1034,15 @@ def _khu_mo_unsharp(arr, amount=0.95):
 
     detail_fine = orig_in - fine_blur
     detail_med = orig_in - blur2_in
+    lum_in = 0.299 * orig_in[:, :, 0] + 0.587 * orig_in[:, :, 1] + 0.114 * orig_in[:, :, 2]
+    not_white_bg = (lum_in < 236.0)[:, :, None]
+
     boost = detail_fine * (float(amount) * 0.85) + detail_med * (float(amount) * 0.65)
+    has_edge = (np.abs(detail_fine) > 2.2) | (np.abs(detail_med) > 2.8)
 
     out = arr.copy()
     out[1:h - 1, 1:w - 1] = np.where(
-        (np.abs(detail_fine) > 1.2) | (np.abs(detail_med) > 1.8),
+        has_edge & not_white_bg,
         np.clip(np.rint(orig_in + boost), 0.0, 255.0),
         orig_in,
     )
@@ -1039,7 +1050,7 @@ def _khu_mo_unsharp(arr, amount=0.95):
 
 
 def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
-    """Tính bản đồ chiếu sáng mặt giấy bằng bách phân vị thứ 92 trên lưới (gy x gx)."""
+    """Tính bản đồ chiếu sáng mặt giấy bằng bách phân vị thứ 94 trên lưới (gy x gx)."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -1058,7 +1069,7 @@ def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
             if patch.shape[0] == 0:
                 raw_grid[cy, cx] = 245.0
             else:
-                p_idx = min(patch.shape[0] - 1, int(patch.shape[0] * 0.92))
+                p_idx = min(patch.shape[0] - 1, int(patch.shape[0] * 0.94))
                 sorted_patch = np.partition(patch, p_idx, axis=0)
                 raw_grid[cy, cx] = np.maximum(90.0, sorted_patch[p_idx])
 
@@ -1104,10 +1115,10 @@ def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
 
 
 def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoise_level="balanced"):
-    """Khử bóng đổ nền giấy và kéo đậm toàn bộ nét chữ, giữ nguyên mộc đỏ tươi và chữ ký xanh."""
+    """Khử sạch bóng đổ, vệt mờ và thấu trang trên nền giấy; giữ nguyên mộc đỏ tươi và chữ ký xanh."""
     import numpy as np
 
-    bg = fine_bg * 0.65 + coarse_bg * 0.35
+    bg = fine_bg * 0.75 + coarse_bg * 0.25
     norm = np.minimum(255.0, (arr * 255.0) / np.maximum(90.0, bg))
 
     nr, ng, nb = norm[:, :, 0], norm[:, :, 1], norm[:, :, 2]
@@ -1116,18 +1127,20 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
     blueness = nb - np.maximum(nr, ng)
     sat = np.maximum(np.maximum(nr, ng), nb) - np.minimum(np.minimum(nr, ng), nb)
 
+    white_cut = 198.0 if denoise_level == "strong" else (220.0 if denoise_level == "soft" else 208.0)
+
     if filter_mode == "bw":
-        gamma_bw = 2.25 if denoise_level == "strong" else (1.75 if denoise_level == "soft" else 2.0)
-        bw_norm = np.clip((lum - 52.0) / (232.0 - 52.0), 0.0, 1.0)
-        bw_val = np.where(lum >= 232.0, 255.0, np.power(bw_norm, gamma_bw) * 255.0)
+        gamma_bw = 2.15 if denoise_level == "strong" else (1.65 if denoise_level == "soft" else 1.90)
+        bw_norm = np.clip((lum - 52.0) / max(1.0, (white_cut - 52.0)), 0.0, 1.0)
+        bw_val = np.where(lum >= white_cut, 255.0, np.power(bw_norm, gamma_bw) * 255.0)
         out = np.stack([bw_val, bw_val, bw_val], axis=-1)
         return np.clip(np.rint(out), 0.0, 255.0)
 
     if filter_mode == "color-doc":
-        is_bg = (lum >= 234.0) & (sat < 30.0)
-        nr = np.where(is_bg, 255.0, np.clip((nr - 12.0) * 1.05, 0.0, 255.0))
-        ng = np.where(is_bg, 255.0, np.clip((ng - 12.0) * 1.05, 0.0, 255.0))
-        nb = np.where(is_bg, 255.0, np.clip((nb - 12.0) * 1.05, 0.0, 255.0))
+        is_bg = (lum >= (white_cut + 4.0)) & (sat < 34.0)
+        nr = np.where(is_bg, 255.0, np.clip((nr - 10.0) * 1.04, 0.0, 255.0))
+        ng = np.where(is_bg, 255.0, np.clip((ng - 10.0) * 1.04, 0.0, 255.0))
+        nb = np.where(is_bg, 255.0, np.clip((nb - 10.0) * 1.04, 0.0, 255.0))
         out = np.stack([nr, ng, nb], axis=-1)
         return np.clip(np.rint(out), 0.0, 255.0)
 
@@ -1135,21 +1148,23 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
     is_blue_ink = (~is_red_stamp) & (blueness > 16.0) & (nb > 65.0)
 
     nr_red = np.minimum(255.0, nr * 1.08 + 8.0)
-    ng_red = np.maximum(0.0, ng * 0.68)
-    nb_red = np.maximum(0.0, nb * 0.68)
+    ng_red = np.maximum(0.0, ng * 0.66)
+    nb_red = np.maximum(0.0, nb * 0.66)
 
-    nr_blue = np.maximum(0.0, nr * 0.72)
-    ng_blue = np.maximum(0.0, ng * 0.84)
+    nr_blue = np.maximum(0.0, nr * 0.70)
+    ng_blue = np.maximum(0.0, ng * 0.82)
     nb_blue = np.minimum(255.0, nb * 1.10 + 8.0)
 
-    gamma_val = 2.20 if denoise_level == "strong" else (1.70 if denoise_level == "soft" else 1.95)
-    t = np.clip((lum - 54.0) / (232.0 - 54.0), 0.0, 1.0)
-    clean_lum = np.where(lum >= 232.0, 255.0, np.power(t, gamma_val) * 255.0)
+    gamma_val = 2.15 if denoise_level == "strong" else (1.65 if denoise_level == "soft" else 1.88)
+    is_clean_paper = ((lum >= white_cut) & (sat < 32.0)) | ((lum >= (white_cut + 10.0)) & (sat < 42.0))
+
+    t = np.clip((lum - 52.0) / max(1.0, (white_cut - 52.0)), 0.0, 1.0)
+    clean_lum = np.where(is_clean_paper, 255.0, np.power(t, gamma_val) * 255.0)
     ratio = np.where(lum > 1.0, clean_lum / lum, 0.0)
 
-    nr_neu = np.where(lum >= 232.0, 255.0, np.minimum(255.0, nr * ratio))
-    ng_neu = np.where(lum >= 232.0, 255.0, np.minimum(255.0, ng * ratio))
-    nb_neu = np.where(lum >= 232.0, 255.0, np.minimum(255.0, nb * ratio))
+    nr_neu = np.where(is_clean_paper, 255.0, np.minimum(255.0, nr * ratio))
+    ng_neu = np.where(is_clean_paper, 255.0, np.minimum(255.0, ng * ratio))
+    nb_neu = np.where(is_clean_paper, 255.0, np.minimum(255.0, nb * ratio))
 
     out_r = np.where(is_red_stamp, nr_red, np.where(is_blue_ink, nr_blue, nr_neu))
     out_g = np.where(is_red_stamp, ng_red, np.where(is_blue_ink, ng_blue, ng_neu))
@@ -1157,7 +1172,6 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
 
     out = np.stack([out_r, out_g, out_b], axis=-1)
     return np.clip(np.rint(out), 0.0, 255.0)
-
 
 def _can_thang_trang_scan(pil_img):
     """Tự động đo và cân thẳng góc nghiêng trang tài liệu."""
@@ -1291,7 +1305,7 @@ def _xu_ly_camera_scan_theo_index(
     fine_angle_deg=0.0,
     max_side=2500
 ):
-    """Quy trình xử lý Camera Scan -> PDF sắc nét, giữ nguyên mộc đỏ & chữ ký xanh."""
+    """Quy trình xử lý Camera Scan -> PDF sạch vệt mờ, sắc nét, giữ nguyên mộc đỏ & chữ ký xanh."""
     import numpy as np
     from PIL import Image, ImageOps, ImageFilter
 
@@ -1338,16 +1352,13 @@ def _xu_ly_camera_scan_theo_index(
     is_low_res_cam = cur_longest < 1200
 
     if filter_mode != "original":
-        if is_low_res_cam:
-            deblur_amount = 1.35
-        else:
-            denoise_strength = 0.22 if denoise_level == "strong" else (0.10 if denoise_level == "soft" else 0.16)
-            deblur_amount = 1.15 if denoise_level == "strong" else (0.70 if denoise_level == "soft" else 0.95)
-            work_arr = _loc_nhieu_giu_bien(work_arr, strength=denoise_strength)
+        denoise_strength = 0.24 if denoise_level == "strong" else (0.12 if denoise_level == "soft" else 0.18)
+        deblur_amount = 1.25 if is_low_res_cam else (1.10 if denoise_level == "strong" else (0.70 if denoise_level == "soft" else 0.90))
 
+        work_arr = _loc_nhieu_giu_bien(work_arr, strength=denoise_strength)
         work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount)
 
-        fine_bg = _tinh_luoi_nen_giay_2_ty_le(work_arr, gx=48, gy=64)
+        fine_bg = _tinh_luoi_nen_giay_2_ty_le(work_arr, gx=64, gy=84)
         coarse_bg = _tinh_luoi_nen_giay_2_ty_le(work_arr, gx=16, gy=22)
 
         work_arr = _lam_sach_nen_va_bong_do(
@@ -1357,7 +1368,9 @@ def _xu_ly_camera_scan_theo_index(
             filter_mode=filter_mode,
             denoise_level=denoise_level,
         )
-        work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount * 0.55)
+        # Làm mịn thêm 1 lượt nhẹ trên nền sau khi khử bóng để triệt tiêu hoàn toàn vệt mờ sót lại
+        work_arr = _loc_nhieu_giu_bien(work_arr, strength=0.14)
+        work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount * 0.45)
 
     res_img = Image.fromarray(np.clip(np.rint(work_arr), 0, 255).astype(np.uint8), mode="RGB")
 
@@ -1372,8 +1385,8 @@ def _xu_ly_camera_scan_theo_index(
         )
 
     if filter_mode != "original":
-        sharp_pct = 150 if (is_low_res_cam or denoise_level == "strong") else (95 if denoise_level == "soft" else 120)
-        res_img = res_img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=sharp_pct, threshold=2))
+        sharp_pct = 135 if (is_low_res_cam or denoise_level == "strong") else (90 if denoise_level == "soft" else 110)
+        res_img = res_img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=sharp_pct, threshold=6))
 
     norm_rot = int(rotation_deg) % 360
     if norm_rot != 0:
@@ -2422,13 +2435,13 @@ with tab_scan_co:
 
 
 # ==========================================
-# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (MỞ THẲNG CAMERA SAU TRÊN ĐIỆN THOẠI)
+# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (CHỤP LIÊN TỤC NHIỀU TRANG, CHỈ QUAY LẠI KHI TẮT CAMERA)
 # ==========================================
 with tab_cam_scan:
     st.markdown("#### 📷 Camera Scan Tài Liệu Hoặc Ảnh Sang PDF")
     st.caption(
-        "Bấm nút xanh 'CHỤP BẰNG CAMERA ĐIỆN THOẠI (HD)' để mở thẳng camera sau của điện thoại chụp từng trang tài liệu (lấy nét tự động độ phân giải cao), "
-        "hoặc chọn nhiều ảnh có sẵn từ thư viện máy."
+        "Bấm nút xanh 'MỞ CAMERA CHỤP LIÊN TỤC (NHIỀU TRANG)' để chụp liên tiếp nhiều tờ chứng từ; "
+        "chỉ khi bấm 'XONG & TẮT CAMERA' hệ thống mới quay lại và nạp toàn bộ ảnh vào danh sách."
     )
 
     @st.fragment
@@ -2448,98 +2461,346 @@ with tab_cam_scan:
         if "cam_scan_show_live_cam" not in st.session_state:
             st.session_state["cam_scan_show_live_cam"] = False
 
-        # 1. NÚT CHỤP CAMERA GỐC ĐIỆN THOẠI (MỞ THẲNG CAMERA SAU, KHÔNG DÙNG DECLARE_COMPONENT)
-        cam_shot = st.file_uploader(
-            "📸 CHỤP BẰNG CAMERA ĐIỆN THOẠI (HD)",
+        # 1. BỘ NHẬN BATCH ẢNH TỪ CAMERA CHỤP LIÊN TỤC (ẨN UI)
+        cam_batch_files = st.file_uploader(
+            "__HIDDEN_CAM_BATCH_RECEIVER__",
             type=["jpg", "jpeg", "png", "webp"],
-            accept_multiple_files=False,
-            key=f"native_cam_shot_{st.session_state['cam_shot_key']}"
+            accept_multiple_files=True,
+            key=f"native_cam_batch_{st.session_state['cam_shot_key']}"
         )
 
-        # Tự động gắn capture="environment" & biến uploader trên thành nút bấm xanh chuẩn iOS Safari / Android Chrome
+        # NÚT MỞ CAMERA CHỤP LIÊN TỤC TOÀN MÀN HÌNH (CHỤP NHIỀU TẤM -> BẤM TẮT MỚI QUAY LẠI)
         components.html(
             f"""
-            <!-- shot_run_{st.session_state['cam_shot_key']} -->
+            <!-- batch_run_{st.session_state['cam_shot_key']} -->
+            <style>
+              * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+              body {{
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                background: transparent;
+                padding: 2px 0;
+              }}
+              .multi-cam-launch-btn {{
+                width: 100%;
+                height: 52px;
+                border: none;
+                border-radius: 10px;
+                background: linear-gradient(135deg, #0b5394 0%, #1976d2 100%);
+                color: #ffffff;
+                font-size: 16px;
+                font-weight: 700;
+                cursor: pointer;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 8px;
+                box-shadow: 0 3px 10px rgba(11, 83, 148, 0.28);
+                -webkit-tap-highlight-color: transparent;
+              }}
+              .multi-cam-launch-btn:active {{
+                transform: scale(0.985);
+                opacity: 0.92;
+              }}
+            </style>
+
+            <button type="button" id="btnLaunchMultiCam" class="multi-cam-launch-btn">
+              📷 MỞ CAMERA CHỤP LIÊN TỤC (NHIỀU TRANG)
+            </button>
+
             <script>
             (function() {{
-              const doc = window.parent.document;
-              function patchCameraUploader() {{
-                const uploaders = doc.querySelectorAll('div[data-testid="stFileUploader"]');
+              const pDoc = window.parent.document;
+
+              function hideReceiverUploader() {{
+                const uploaders = pDoc.querySelectorAll('div[data-testid="stFileUploader"]');
                 uploaders.forEach(function(up) {{
-                  if (!up.innerText || !up.innerText.includes("CHỤP BẰNG CAMERA ĐIỆN THOẠI")) return;
-
-                  const inp = up.querySelector('input[type="file"]');
-                  if (inp) {{
-                    if (inp.getAttribute("capture") !== "environment") {{
-                      inp.setAttribute("capture", "environment");
-                    }}
-                    if (inp.getAttribute("accept") !== "image/*") {{
-                      inp.setAttribute("accept", "image/*");
-                    }}
-                    inp.removeAttribute("multiple");
-                  }}
-
-                  const lbl = up.querySelector('label[data-testid="stWidgetLabel"]');
-                  if (lbl) lbl.style.display = "none";
-
-                  const dz = up.querySelector('section[data-testid="stFileUploaderDropzone"]');
-                  if (dz && !dz.dataset.camStyled) {{
-                    dz.dataset.camStyled = "1";
-                    dz.style.background = "linear-gradient(135deg, #0b5394 0%, #1976d2 100%)";
-                    dz.style.border = "none";
-                    dz.style.borderRadius = "10px";
-                    dz.style.padding = "12px 16px";
-                    dz.style.minHeight = "52px";
-                    dz.style.display = "flex";
-                    dz.style.alignItems = "center";
-                    dz.style.justifyContent = "center";
-                    dz.style.cursor = "pointer";
-                    dz.style.boxShadow = "0 3px 10px rgba(11, 83, 148, 0.28)";
-
-                    const instr = dz.querySelector('div[data-testid="stFileUploaderDropzoneInstructions"]');
-                    if (instr) instr.style.display = "none";
-
-                    const btn = dz.querySelector("button");
-                    if (btn) {{
-                      btn.textContent = "📸 CHỤP BẰNG CAMERA ĐIỆN THOẠI (HD)";
-                      btn.style.background = "transparent";
-                      btn.style.border = "none";
-                      btn.style.color = "#ffffff";
-                      btn.style.fontSize = "16px";
-                      btn.style.fontWeight = "700";
-                      btn.style.width = "100%";
-                      btn.style.boxShadow = "none";
-                      btn.style.padding = "0";
-                    }}
+                  if (up.innerText && up.innerText.includes("__HIDDEN_CAM_BATCH_RECEIVER__")) {{
+                    up.style.position = "fixed";
+                    up.style.left = "-9999px";
+                    up.style.top = "-9999px";
+                    up.style.width = "1px";
+                    up.style.height = "1px";
+                    up.style.opacity = "0";
+                    up.style.pointerEvents = "none";
                   }}
                 }});
               }}
 
-              patchCameraUploader();
-              if (!window.parent.__baotinCamObserver) {{
-                window.parent.__baotinCamObserver = new MutationObserver(patchCameraUploader);
-                window.parent.__baotinCamObserver.observe(doc.body, {{ childList: true, subtree: true }});
+              hideReceiverUploader();
+              if (!window.parent.__baotinHideCamReceiverObs) {{
+                window.parent.__baotinHideCamReceiverObs = new MutationObserver(hideReceiverUploader);
+                window.parent.__baotinHideCamReceiverObs.observe(pDoc.body, {{ childList: true, subtree: true }});
               }}
+
+              function getReceiverInput() {{
+                const uploaders = pDoc.querySelectorAll('div[data-testid="stFileUploader"]');
+                for (let i = 0; i < uploaders.length; i++) {{
+                  const up = uploaders[i];
+                  if (up.innerText && up.innerText.includes("__HIDDEN_CAM_BATCH_RECEIVER__")) {{
+                    return up.querySelector('input[type="file"]');
+                  }}
+                }}
+                return null;
+              }}
+
+              function dispatchFilesToStreamlit(filesArray) {{
+                if (!filesArray || filesArray.length === 0) return;
+                const targetInput = getReceiverInput();
+                if (!targetInput) {{
+                  alert("Không tìm thấy bộ nhận ảnh, vui lòng thử lại!");
+                  return;
+                }}
+                const dt = new DataTransfer();
+                filesArray.forEach(function(f) {{
+                  dt.items.add(f);
+                }});
+                targetInput.files = dt.files;
+                targetInput.dispatchEvent(new Event("change", {{ bubbles: true }}));
+              }}
+
+              async function openContinuousCamera() {{
+                const oldOverlay = pDoc.getElementById("baotinMultiCamOverlay");
+                if (oldOverlay) oldOverlay.remove();
+
+                let stream = null;
+                let torchOn = false;
+                let useFront = false;
+                const capturedList = []; // {{ file: File, url: string }}
+
+                const overlay = pDoc.createElement("div");
+                overlay.id = "baotinMultiCamOverlay";
+                overlay.style.cssText = [
+                  "position: fixed",
+                  "inset: 0",
+                  "z-index: 999999",
+                  "background: #000000",
+                  "display: flex",
+                  "flex-direction: column",
+                  "justify-content: space-between",
+                  "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+                  "user-select: none",
+                  "-webkit-user-select: none"
+                ].join(";");
+
+                overlay.innerHTML = `
+                  <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:rgba(0,0,0,0.78); color:#fff; z-index:2;">
+                    <button id="btCamCancelBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 12px; font-size:14px; font-weight:600; cursor:pointer;">
+                      ✖️ Tắt Camera
+                    </button>
+                    <div id="btCamCounter" style="font-size:15px; font-weight:700; color:#4fc3f7;">
+                      📄 Đã chụp: 0 trang
+                    </div>
+                    <div style="display:flex; gap:8px;">
+                      <button id="btCamTorchBtn" type="button" style="display:none; background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">
+                        🔦
+                      </button>
+                      <button id="btCamFlipBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">
+                        🔄
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style="position:relative; flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#000;">
+                    <video id="btCamVideo" autoplay playsinline muted style="width:100%; height:100%; object-fit:contain;"></video>
+                    <div id="btCamFlashFx" style="position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; transition:opacity 0.14s ease;"></div>
+                    <div style="position:absolute; inset:6% 5%; border:2px dashed rgba(255,255,255,0.45); border-radius:10px; pointer-events:none;"></div>
+                    <div id="btCamFallbackBox" style="display:none; position:absolute; inset:0; background:#111; color:#fff; flex-direction:column; align-items:center; justify-content:center; padding:24px; text-align:center; gap:14px;">
+                      <div style="font-size:16px; font-weight:600;">Trình duyệt chưa cấp quyền mở camera trực tiếp.</div>
+                      <label style="background:#1976d2; color:#fff; padding:12px 20px; border-radius:10px; font-weight:700; cursor:pointer;">
+                        📸 Chụp / Chọn ảnh từ máy
+                        <input id="btCamFallbackInput" type="file" accept="image/*" multiple style="display:none;" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div style="background:rgba(0,0,0,0.88); padding:10px 12px 18px 12px; display:flex; flex-direction:column; gap:10px; z-index:2;">
+                    <div id="btCamThumbStrip" style="display:flex; gap:8px; overflow-x:auto; min-height:58px; align-items:center; padding-bottom:2px;">
+                      <span style="color:#aaa; font-size:13px;">Canh thẳng trang tài liệu vào khung và bấm chụp từng tờ...</span>
+                    </div>
+
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <button id="btCamSnapBtn" type="button" style="flex:1.25; height:54px; border:none; border-radius:12px; background:linear-gradient(135deg, #0288d1, #26c6da); color:#fff; font-size:16px; font-weight:800; cursor:pointer; box-shadow:0 3px 12px rgba(2,136,209,0.45);">
+                        📸 CHỤP TRANG
+                      </button>
+                      <button id="btCamDoneBtn" type="button" style="flex:1; height:54px; border:none; border-radius:12px; background:#2e7d32; color:#fff; font-size:15px; font-weight:800; cursor:pointer;">
+                        ✅ XONG & TẮT CAMERA
+                      </button>
+                    </div>
+                  </div>
+                `;
+
+                pDoc.body.appendChild(overlay);
+
+                const videoEl = overlay.querySelector("#btCamVideo");
+                const flashFx = overlay.querySelector("#btCamFlashFx");
+                const counterEl = overlay.querySelector("#btCamCounter");
+                const thumbStrip = overlay.querySelector("#btCamThumbStrip");
+                const snapBtn = overlay.querySelector("#btCamSnapBtn");
+                const doneBtn = overlay.querySelector("#btCamDoneBtn");
+                const cancelBtn = overlay.querySelector("#btCamCancelBtn");
+                const torchBtn = overlay.querySelector("#btCamTorchBtn");
+                const flipBtn = overlay.querySelector("#btCamFlipBtn");
+                const fallbackBox = overlay.querySelector("#btCamFallbackBox");
+                const fallbackInput = overlay.querySelector("#btCamFallbackInput");
+
+                function stopStream() {{
+                  if (stream) {{
+                    stream.getTracks().forEach(function(t) {{ t.stop(); }});
+                    stream = null;
+                  }}
+                }}
+
+                function closeAndSend() {{
+                  stopStream();
+                  const filesToSend = capturedList.map(function(item) {{ return item.file; }});
+                  capturedList.forEach(function(item) {{ URL.revokeObjectURL(item.url); }});
+                  overlay.remove();
+                  if (filesToSend.length > 0) {{
+                    dispatchFilesToStreamlit(filesToSend);
+                  }}
+                }}
+
+                function renderThumbs() {{
+                  counterEl.textContent = "📄 Đã chụp: " + capturedList.length + " trang";
+                  doneBtn.textContent = capturedList.length > 0
+                    ? "✅ XONG (" + capturedList.length + " trang)"
+                    : "✅ TẮT CAMERA";
+
+                  if (capturedList.length === 0) {{
+                    thumbStrip.innerHTML = '<span style="color:#aaa; font-size:13px;">Canh thẳng trang tài liệu vào khung và bấm chụp từng tờ...</span>';
+                    return;
+                  }}
+
+                  thumbStrip.innerHTML = "";
+                  capturedList.forEach(function(item, idx) {{
+                    const wrap = pDoc.createElement("div");
+                    wrap.style.cssText = "position:relative; flex:0 0 auto; width:46px; height:58px; border-radius:6px; overflow:hidden; border:1.5px solid #4fc3f7;";
+                    wrap.innerHTML = `
+                      <img src="${{item.url}}" style="width:100%; height:100%; object-fit:cover;" />
+                      <span style="position:absolute; bottom:1px; left:2px; background:rgba(0,0,0,0.72); color:#fff; font-size:10px; padding:0 4px; border-radius:4px;">${{idx + 1}}</span>
+                      <button type="button" data-del="${{idx}}" style="position:absolute; top:1px; right:1px; background:#d32f2f; color:#fff; border:none; border-radius:50%; width:16px; height:16px; font-size:11px; line-height:14px; cursor:pointer; padding:0;">×</button>
+                    `;
+                    wrap.querySelector("button").addEventListener("click", function() {{
+                      const removed = capturedList.splice(idx, 1)[0];
+                      if (removed) URL.revokeObjectURL(removed.url);
+                      renderThumbs();
+                    }});
+                    thumbStrip.appendChild(wrap);
+                  }});
+                  thumbStrip.scrollLeft = thumbStrip.scrollWidth;
+                }}
+
+                async function startCamera() {{
+                  stopStream();
+                  torchOn = false;
+                  try {{
+                    const constraints = {{
+                      audio: false,
+                      video: {{
+                        facingMode: useFront ? "user" : {{ ideal: "environment" }},
+                        width: {{ ideal: 3840 }},
+                        height: {{ ideal: 2160 }}
+                      }}
+                    }};
+                    stream = await navigator.mediaDevices.getUserMedia(constraints);
+                    videoEl.srcObject = stream;
+                    await videoEl.play();
+
+                    const track = stream.getVideoTracks()[0];
+                    if (track && track.getCapabilities) {{
+                      const caps = track.getCapabilities();
+                      if (caps && caps.torch) {{
+                        torchBtn.style.display = "inline-block";
+                      }} else {{
+                        torchBtn.style.display = "none";
+                      }}
+                    }}
+                  }} catch (err) {{
+                    fallbackBox.style.display = "flex";
+                  }}
+                }}
+
+                torchBtn.addEventListener("click", async function() {{
+                  if (!stream) return;
+                  const track = stream.getVideoTracks()[0];
+                  if (!track) return;
+                  try {{
+                    torchOn = !torchOn;
+                    await track.applyConstraints({{ advanced: [{{ torch: torchOn }}] }});
+                    torchBtn.style.background = torchOn ? "#fbc02d" : "rgba(255,255,255,0.16)";
+                    torchBtn.style.color = torchOn ? "#000" : "#fff";
+                  }} catch (e) {{}}
+                }});
+
+                flipBtn.addEventListener("click", function() {{
+                  useFront = !useFront;
+                  startCamera();
+                }});
+
+                snapBtn.addEventListener("click", function() {{
+                  if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+                  flashFx.style.opacity = "0.75";
+                  setTimeout(function() {{ flashFx.style.opacity = "0"; }}, 130);
+                  if (navigator.vibrate) navigator.vibrate(35);
+
+                  const canvas = pDoc.createElement("canvas");
+                  canvas.width = videoEl.videoWidth;
+                  canvas.height = videoEl.videoHeight;
+                  const ctx = canvas.getContext("2d");
+                  ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
+                  canvas.toBlob(function(blob) {{
+                    if (!blob) return;
+                    const idxNum = capturedList.length + 1;
+                    const file = new File([blob], "Camera_Trang_" + idxNum + "_" + Date.now() + ".jpg", {{
+                      type: "image/jpeg",
+                      lastModified: Date.now()
+                    }});
+                    const url = URL.createObjectURL(blob);
+                    capturedList.push({{ file: file, url: url }});
+                    renderThumbs();
+                  }}, "image/jpeg", 0.94);
+                }});
+
+                fallbackInput.addEventListener("change", function(e) {{
+                  const fls = Array.from(e.target.files || []);
+                  fls.forEach(function(f) {{
+                    capturedList.push({{ file: f, url: URL.createObjectURL(f) }});
+                  }});
+                  renderThumbs();
+                }});
+
+                doneBtn.addEventListener("click", closeAndSend);
+                cancelBtn.addEventListener("click", closeAndSend);
+
+                await startCamera();
+              }}
+
+              document.getElementById("btnLaunchMultiCam").addEventListener("click", openContinuousCamera);
             }})();
             </script>
             """,
-            height=0,
+            height=60,
         )
 
-        if cam_shot is not None:
-            shot_bytes = cam_shot.getvalue()
-            shot_hash = hashlib.md5(shot_bytes).hexdigest()
-            if shot_hash not in st.session_state["cam_scan_seen_hashes"]:
-                st.session_state["cam_scan_seen_hashes"].add(shot_hash)
-                st.session_state["cam_scan_pages"].append({
-                    "name": cam_shot.name or f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
-                    "bytes": shot_bytes,
-                    "rot": 0,
-                    "fine_angle": 0.0,
-                    "crop_mode_override": None
-                })
+        if cam_batch_files:
+            added_batch = 0
+            for bf in cam_batch_files:
+                bb = bf.getvalue()
+                bh = hashlib.md5(bb).hexdigest()
+                if bh not in st.session_state["cam_scan_seen_hashes"]:
+                    st.session_state["cam_scan_seen_hashes"].add(bh)
+                    st.session_state["cam_scan_pages"].append({
+                        "name": bf.name,
+                        "bytes": bb,
+                        "rot": 0,
+                        "fine_angle": 0.0,
+                        "crop_mode_override": None
+                    })
+                    added_batch += 1
+            if added_batch > 0:
                 st.session_state["cam_shot_key"] += 1
-                st.toast(f"✅ Đã chụp & thêm Trang {len(st.session_state['cam_scan_pages'])}!")
+                st.toast(f"✅ Đã nạp {added_batch} trang vừa chụp từ camera!")
                 st.rerun()
 
         # 2. CHỌN NHIỀU ẢNH TỪ THƯ VIỆN HOẶC MỞ WEBCAM LAPTOP
