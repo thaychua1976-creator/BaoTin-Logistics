@@ -2461,14 +2461,12 @@ with tab_cam_scan:
         if "cam_scan_show_live_cam" not in st.session_state:
             st.session_state["cam_scan_show_live_cam"] = False
 
-        # 1. CAMERA CHỤP LIÊN TỤC NHIỀU TRANG (TƯƠNG THÍCH IPHONE SAFARI & ANDROID, KHÔNG DÙNG DECLARE_COMPONENT)
-        if "cam_last_batch_id" not in st.session_state:
-            st.session_state["cam_last_batch_id"] = None
-
-        cam_json_rx = st.text_area(
-            "__HIDDEN_CAM_JSON_RECEIVER__",
-            value="",
-            key=f"cam_json_rx_{st.session_state['cam_shot_key']}"
+        # 1. CAMERA CHỤP LIÊN TỤC NHIỀU TRANG (TẢI QUA HTTP FILE_UPLOADER -> KHÔNG RỚT SESSION ĐĂNG NHẬP)
+        cam_batch_files = st.file_uploader(
+            "__HIDDEN_CAM_BATCH_RECEIVER__",
+            type=["jpg", "jpeg", "png", "webp"],
+            accept_multiple_files=True,
+            key=f"native_cam_batch_{st.session_state['cam_shot_key']}"
         )
 
         components.html(
@@ -2512,65 +2510,66 @@ with tab_cam_scan:
             (function() {{
               const pDoc = window.parent.document;
 
-              function hideReceiverBox() {{
-                const ta = pDoc.querySelector('textarea[aria-label="__HIDDEN_CAM_JSON_RECEIVER__"]');
-                if (!ta) return null;
-                const container = ta.closest('div[data-testid="stTextArea"]') || ta.parentElement;
-                if (container) {{
-                  container.style.position = "fixed";
-                  container.style.right = "2px";
-                  container.style.bottom = "2px";
-                  container.style.width = "2px";
-                  container.style.height = "2px";
-                  container.style.opacity = "0.01";
-                  container.style.overflow = "hidden";
-                  container.style.pointerEvents = "none";
-                  container.style.zIndex = "-1";
+              function getReceiverUploader() {{
+                let matched = pDoc.querySelector('div[data-baotin-cam-receiver="1"]');
+                if (!matched || !pDoc.body.contains(matched)) {{
+                  matched = null;
+                  const uploaders = pDoc.querySelectorAll('div[data-testid="stFileUploader"]');
+                  for (let i = 0; i < uploaders.length; i++) {{
+                    const up = uploaders[i];
+                    const txt = up.textContent || "";
+                    if (txt.includes("__HIDDEN_CAM_BATCH_RECEIVER__")) {{
+                      matched = up;
+                      matched.setAttribute("data-baotin-cam-receiver", "1");
+                      break;
+                    }}
+                  }}
                 }}
-                return ta;
+                if (matched) {{
+                  matched.style.position = "fixed";
+                  matched.style.left = "0px";
+                  matched.style.bottom = "0px";
+                  matched.style.width = "1px";
+                  matched.style.height = "1px";
+                  matched.style.opacity = "0.01";
+                  matched.style.overflow = "hidden";
+                  matched.style.pointerEvents = "none";
+                  matched.style.zIndex = "-1";
+                }}
+                return matched;
               }}
 
-              hideReceiverBox();
-              if (!window.parent.__baotinHideCamJsonObs) {{
-                window.parent.__baotinHideCamJsonObs = new MutationObserver(hideReceiverBox);
-                window.parent.__baotinHideCamJsonObs.observe(pDoc.body, {{ childList: true, subtree: true }});
+              getReceiverUploader();
+              if (!window.parent.__baotinHideCamReceiverObs) {{
+                window.parent.__baotinHideCamReceiverObs = new MutationObserver(getReceiverUploader);
+                window.parent.__baotinHideCamReceiverObs.observe(pDoc.body, {{ childList: true, subtree: true }});
               }}
 
-              function sendImagesToStreamlit(imagesBase64List) {{
-                if (!imagesBase64List || imagesBase64List.length === 0) return false;
-                const ta = hideReceiverBox();
-                if (!ta) return false;
+              function pushFilesViaHttpUploader(filesArray) {{
+                if (!filesArray || filesArray.length === 0) return false;
+                const up = getReceiverUploader();
+                if (!up) return false;
+                const targetInput = up.querySelector('input[type="file"]');
+                if (!targetInput) return false;
 
-                const payload = JSON.stringify({{
-                  batch_id: Date.now(),
-                  images: imagesBase64List
-                }});
-
-                const nativeSetter = Object.getOwnPropertyDescriptor(
-                  window.parent.HTMLTextAreaElement.prototype,
-                  "value"
-                ).set;
-                nativeSetter.call(ta, payload);
-
-                ta.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                ta.dispatchEvent(new Event("change", {{ bubbles: true }}));
-                ta.dispatchEvent(new KeyboardEvent("keydown", {{
-                  key: "Enter",
-                  code: "Enter",
-                  keyCode: 13,
-                  which: 13,
-                  ctrlKey: true,
-                  bubbles: true
-                }}));
-                ta.blur();
-                return true;
+                try {{
+                  const dt = new DataTransfer();
+                  filesArray.forEach(function(f) {{
+                    dt.items.add(f);
+                  }});
+                  targetInput.files = dt.files;
+                  targetInput.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                  return true;
+                }} catch (err) {{
+                  return false;
+                }}
               }}
 
               async function openContinuousCamera() {{
                 const oldOverlay = pDoc.getElementById("baotinMultiCamOverlay");
                 if (oldOverlay) oldOverlay.remove();
 
-                hideReceiverBox();
+                getReceiverUploader();
 
                 let stream = null;
                 let torchOn = false;
@@ -2662,18 +2661,21 @@ with tab_cam_scan:
 
                 function closeCamera(shouldSend) {{
                   stopStream();
-                  if (shouldSend && capturedList.length > 0) {{
+                  const filesToSend = shouldSend ? capturedList.map(function(item) {{ return item.file; }}) : [];
+                  if (filesToSend.length > 0) {{
                     snapBtn.disabled = true;
                     doneBtn.disabled = true;
-                    doneBtn.textContent = "⏳ Đang nạp " + capturedList.length + " trang...";
-                    const ok = sendImagesToStreamlit(capturedList.slice());
+                    doneBtn.textContent = "⏳ Đang nạp " + filesToSend.length + " trang...";
+                    const ok = pushFilesViaHttpUploader(filesToSend);
                     setTimeout(function() {{
+                      capturedList.forEach(function(item) {{ URL.revokeObjectURL(item.url); }});
                       overlay.remove();
                       if (!ok) {{
-                        alert("Không gửi được ảnh về ứng dụng, vui lòng tải lại trang và thử lại!");
+                        alert("Trình duyệt chưa nhận được ảnh, bạn vui lòng chọn ảnh từ nút 'Chọn Nhiều Ảnh Có Sẵn' bên dưới.");
                       }}
-                    }}, 250);
+                    }}, 300);
                   }} else {{
+                    capturedList.forEach(function(item) {{ URL.revokeObjectURL(item.url); }});
                     overlay.remove();
                   }}
                 }}
@@ -2690,16 +2692,17 @@ with tab_cam_scan:
                   }}
 
                   thumbStrip.innerHTML = "";
-                  capturedList.forEach(function(dataUrl, idx) {{
+                  capturedList.forEach(function(item, idx) {{
                     const wrap = pDoc.createElement("div");
                     wrap.style.cssText = "position:relative; flex:0 0 auto; width:46px; height:58px; border-radius:6px; overflow:hidden; border:1.5px solid #4fc3f7;";
                     wrap.innerHTML = `
-                      <img src="${{dataUrl}}" style="width:100%; height:100%; object-fit:cover;" />
+                      <img src="${{item.url}}" style="width:100%; height:100%; object-fit:cover;" />
                       <span style="position:absolute; bottom:1px; left:2px; background:rgba(0,0,0,0.72); color:#fff; font-size:10px; padding:0 4px; border-radius:4px;">${{idx + 1}}</span>
                       <button type="button" style="position:absolute; top:1px; right:1px; background:#d32f2f; color:#fff; border:none; border-radius:50%; width:16px; height:16px; font-size:11px; line-height:14px; cursor:pointer; padding:0;">×</button>
                     `;
                     wrap.querySelector("button").addEventListener("click", function() {{
-                      capturedList.splice(idx, 1);
+                      const removed = capturedList.splice(idx, 1)[0];
+                      if (removed) URL.revokeObjectURL(removed.url);
                       renderThumbs();
                     }});
                     thumbStrip.appendChild(wrap);
@@ -2755,7 +2758,7 @@ with tab_cam_scan:
                   setTimeout(function() {{ flashFx.style.opacity = "0"; }}, 130);
                   if (navigator.vibrate) navigator.vibrate(35);
 
-                  const maxDim = 2200;
+                  const maxDim = 2000;
                   let cw = videoEl.videoWidth;
                   let ch = videoEl.videoHeight;
                   if (Math.max(cw, ch) > maxDim) {{
@@ -2770,23 +2773,25 @@ with tab_cam_scan:
                   const ctx = canvas.getContext("2d");
                   ctx.drawImage(videoEl, 0, 0, cw, ch);
 
-                  const dataUrl = canvas.toDataURL("image/jpeg", 0.90);
-                  capturedList.push(dataUrl);
-                  renderThumbs();
+                  canvas.toBlob(function(blob) {{
+                    if (!blob) return;
+                    const idxNum = capturedList.length + 1;
+                    const file = new File([blob], "Camera_Trang_" + idxNum + "_" + Date.now() + ".jpg", {{
+                      type: "image/jpeg",
+                      lastModified: Date.now()
+                    }});
+                    const url = URL.createObjectURL(blob);
+                    capturedList.push({{ file: file, url: url }});
+                    renderThumbs();
+                  }}, "image/jpeg", 0.88);
                 }});
 
                 fallbackInput.addEventListener("change", function(e) {{
                   const fls = Array.from(e.target.files || []);
                   fls.forEach(function(f) {{
-                    const reader = new FileReader();
-                    reader.onload = function(ev) {{
-                      if (ev.target && ev.target.result) {{
-                        capturedList.push(ev.target.result);
-                        renderThumbs();
-                      }}
-                    }};
-                    reader.readAsDataURL(f);
+                    capturedList.push({{ file: f, url: URL.createObjectURL(f) }});
                   }});
+                  renderThumbs();
                 }});
 
                 doneBtn.addEventListener("click", function() {{ closeCamera(true); }});
@@ -2802,36 +2807,25 @@ with tab_cam_scan:
             height=60,
         )
 
-        if cam_json_rx and cam_json_rx.strip().startswith("{"):
-            try:
-                cam_batch_payload = json.loads(cam_json_rx)
-                if isinstance(cam_batch_payload, dict) and cam_batch_payload.get("images"):
-                    batch_id = cam_batch_payload.get("batch_id")
-                    if batch_id != st.session_state["cam_last_batch_id"]:
-                        st.session_state["cam_last_batch_id"] = batch_id
-                        added_batch = 0
-                        for data_url in cam_batch_payload["images"]:
-                            if not isinstance(data_url, str) or "," not in data_url:
-                                continue
-                            b64_part = data_url.split(",", 1)[1]
-                            img_bytes = base64.b64decode(b64_part)
-                            bh = hashlib.md5(img_bytes).hexdigest()
-                            if bh not in st.session_state["cam_scan_seen_hashes"]:
-                                st.session_state["cam_scan_seen_hashes"].add(bh)
-                                st.session_state["cam_scan_pages"].append({
-                                    "name": f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
-                                    "bytes": img_bytes,
-                                    "rot": 0,
-                                    "fine_angle": 0.0,
-                                    "crop_mode_override": None
-                                })
-                                added_batch += 1
-                        if added_batch > 0:
-                            st.session_state["cam_shot_key"] += 1
-                            st.toast(f"✅ Đã nạp {added_batch} trang vừa chụp từ camera!")
-                            st.rerun()
-            except Exception as err_rx:
-                st.error(f"❌ Lỗi đọc dữ liệu ảnh từ camera: {err_rx}")
+        if cam_batch_files:
+            added_batch = 0
+            for bf in cam_batch_files:
+                bb = bf.getvalue()
+                bh = hashlib.md5(bb).hexdigest()
+                if bh not in st.session_state["cam_scan_seen_hashes"]:
+                    st.session_state["cam_scan_seen_hashes"].add(bh)
+                    st.session_state["cam_scan_pages"].append({
+                        "name": bf.name,
+                        "bytes": bb,
+                        "rot": 0,
+                        "fine_angle": 0.0,
+                        "crop_mode_override": None
+                    })
+                    added_batch += 1
+            if added_batch > 0:
+                st.session_state["cam_shot_key"] += 1
+                st.toast(f"✅ Đã nạp {added_batch} trang vừa chụp từ camera!")
+                st.rerun()
 
         # 2. CHỌN NHIỀU ẢNH TỪ THƯ VIỆN HOẶC MỞ WEBCAM LAPTOP
         col_src1, col_src2 = st.columns([1.45, 1.0])
