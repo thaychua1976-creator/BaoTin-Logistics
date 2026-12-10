@@ -2511,36 +2511,44 @@ with tab_cam_scan:
             (function() {{
               const pDoc = window.parent.document;
 
-              function hideReceiverUploader() {{
-                const uploaders = pDoc.querySelectorAll('div[data-testid="stFileUploader"]');
-                uploaders.forEach(function(up) {{
-                  if (up.innerText && up.innerText.includes("__HIDDEN_CAM_BATCH_RECEIVER__")) {{
-                    up.style.position = "fixed";
-                    up.style.left = "-9999px";
-                    up.style.top = "-9999px";
-                    up.style.width = "1px";
-                    up.style.height = "1px";
-                    up.style.opacity = "0";
-                    up.style.pointerEvents = "none";
+              function findAndStyleReceiverUploader() {{
+                let matched = pDoc.querySelector('div[data-baotin-cam-receiver="1"]');
+                if (!matched) {{
+                  const uploaders = pDoc.querySelectorAll('div[data-testid="stFileUploader"]');
+                  for (let i = 0; i < uploaders.length; i++) {{
+                    const up = uploaders[i];
+                    const txt = up.textContent || "";
+                    if (txt.includes("__HIDDEN_CAM_BATCH_RECEIVER__")) {{
+                      matched = up;
+                      matched.setAttribute("data-baotin-cam-receiver", "1");
+                      break;
+                    }}
                   }}
-                }});
+                }}
+                if (matched) {{
+                  matched.style.position = "fixed";
+                  matched.style.left = "0px";
+                  matched.style.top = "0px";
+                  matched.style.width = "2px";
+                  matched.style.height = "2px";
+                  matched.style.opacity = "0";
+                  matched.style.overflow = "hidden";
+                  matched.style.pointerEvents = "none";
+                  matched.style.zIndex = "-1";
+                }}
+                return matched;
               }}
 
-              hideReceiverUploader();
+              findAndStyleReceiverUploader();
               if (!window.parent.__baotinHideCamReceiverObs) {{
-                window.parent.__baotinHideCamReceiverObs = new MutationObserver(hideReceiverUploader);
+                window.parent.__baotinHideCamReceiverObs = new MutationObserver(findAndStyleReceiverUploader);
                 window.parent.__baotinHideCamReceiverObs.observe(pDoc.body, {{ childList: true, subtree: true }});
               }}
 
               function getReceiverInput() {{
-                const uploaders = pDoc.querySelectorAll('div[data-testid="stFileUploader"]');
-                for (let i = 0; i < uploaders.length; i++) {{
-                  const up = uploaders[i];
-                  if (up.innerText && up.innerText.includes("__HIDDEN_CAM_BATCH_RECEIVER__")) {{
-                    return up.querySelector('input[type="file"]');
-                  }}
-                }}
-                return null;
+                const up = findAndStyleReceiverUploader();
+                if (!up) return null;
+                return up.querySelector('input[type="file"]');
               }}
 
               function dispatchFilesToStreamlit(filesArray) {{
@@ -2555,6 +2563,7 @@ with tab_cam_scan:
                   dt.items.add(f);
                 }});
                 targetInput.files = dt.files;
+                targetInput.dispatchEvent(new Event("input", {{ bubbles: true }}));
                 targetInput.dispatchEvent(new Event("change", {{ bubbles: true }}));
               }}
 
@@ -2562,10 +2571,12 @@ with tab_cam_scan:
                 const oldOverlay = pDoc.getElementById("baotinMultiCamOverlay");
                 if (oldOverlay) oldOverlay.remove();
 
+                findAndStyleReceiverUploader();
+
                 let stream = null;
                 let torchOn = false;
                 let useFront = false;
-                const capturedList = []; // {{ file: File, url: string }}
+                const capturedList = [];
 
                 const overlay = pDoc.createElement("div");
                 overlay.id = "baotinMultiCamOverlay";
