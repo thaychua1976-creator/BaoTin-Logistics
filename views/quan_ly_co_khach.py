@@ -2461,17 +2461,88 @@ with tab_cam_scan:
         if "cam_scan_show_live_cam" not in st.session_state:
             st.session_state["cam_scan_show_live_cam"] = False
 
-        # 1. CAMERA CHỤP LIÊN TỤC NHIỀU TRANG (TẢI QUA HTTP FILE_UPLOADER -> KHÔNG RỚT SESSION ĐĂNG NHẬP)
-        cam_batch_files = st.file_uploader(
-            "__HIDDEN_CAM_BATCH_RECEIVER__",
-            type=["jpg", "jpeg", "png", "webp"],
-            accept_multiple_files=True,
-            key=f"native_cam_batch_{st.session_state['cam_shot_key']}"
+        # 1. CAMERA CHỤP LIÊN TỤC NHIỀU TRANG (CHIA GÓI NHỎ 120KB + ACK -> TƯƠNG THÍCH IPHONE SAFARI & KHÔNG RỚT SESSION)
+        import json
+        import base64
+
+        if "cam_chunk_key" not in st.session_state:
+            st.session_state["cam_chunk_key"] = 0
+        if "cam_rx_buffer" not in st.session_state:
+            st.session_state["cam_rx_buffer"] = {"sid": None, "chunks": {}}
+        if "cam_rx_done_sid" not in st.session_state:
+            st.session_state["cam_rx_done_sid"] = ""
+
+        cam_chunk_rx = st.text_area(
+            "__HIDDEN_CAM_CHUNK_RX__",
+            value="",
+            label_visibility="collapsed",
+            key=f"cam_chunk_rx_{st.session_state['cam_chunk_key']}"
+        )
+
+        if cam_chunk_rx and cam_chunk_rx.strip().startswith("{"):
+            try:
+                pkt = json.loads(cam_chunk_rx)
+                sid = str(pkt.get("sid", ""))
+                idx_c = int(pkt.get("idx", -1))
+                total_c = int(pkt.get("total", 0))
+                chunk_str = pkt.get("chunk", "")
+                meta_list = pkt.get("meta", [])
+
+                if sid and total_c > 0 and 0 <= idx_c < total_c:
+                    buf = st.session_state["cam_rx_buffer"]
+                    if buf.get("sid") != sid:
+                        buf = {"sid": sid, "chunks": {}}
+                        st.session_state["cam_rx_buffer"] = buf
+
+                    buf["chunks"][idx_c] = chunk_str
+
+                    if len(buf["chunks"]) >= total_c:
+                        full_b64 = "".join(buf["chunks"][i] for i in range(total_c))
+                        pos = 0
+                        added_batch = 0
+                        for m_item in meta_list:
+                            m_len = int(m_item.get("len", 0))
+                            if m_len <= 0:
+                                continue
+                            b64_slice = full_b64[pos:pos + m_len]
+                            pos += m_len
+                            img_bytes = base64.b64decode(b64_slice)
+                            bh = hashlib.md5(img_bytes).hexdigest()
+                            if bh not in st.session_state["cam_scan_seen_hashes"]:
+                                st.session_state["cam_scan_seen_hashes"].add(bh)
+                                st.session_state["cam_scan_pages"].append({
+                                    "name": m_item.get("name") or f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
+                                    "bytes": img_bytes,
+                                    "rot": 0,
+                                    "fine_angle": 0.0,
+                                    "crop_mode_override": None
+                                })
+                                added_batch += 1
+
+                        st.session_state["cam_rx_buffer"] = {"sid": None, "chunks": {}}
+                        st.session_state["cam_rx_done_sid"] = sid
+                        st.session_state["cam_chunk_key"] += 1
+                        if added_batch > 0:
+                            st.toast(f"✅ Đã nạp {added_batch} trang vừa chụp từ camera!")
+                        st.rerun()
+            except Exception as err_pkt:
+                st.session_state["cam_rx_buffer"] = {"sid": None, "chunks": {}}
+                st.session_state["cam_chunk_key"] += 1
+                st.error(f"❌ Lỗi nhận dữ liệu ảnh từ camera: {err_pkt}")
+
+        cur_buf = st.session_state["cam_rx_buffer"]
+        ack_sid = cur_buf.get("sid") or ""
+        ack_cnt = len(cur_buf.get("chunks", {}))
+        done_sid = st.session_state.get("cam_rx_done_sid", "")
+
+        st.markdown(
+            f'<div id="btCamAck" data-sid="{ack_sid}" data-count="{ack_cnt}" data-done-sid="{done_sid}" style="display:none;"></div>',
+            unsafe_allow_html=True
         )
 
         components.html(
             f"""
-            <!-- batch_run_{st.session_state['cam_shot_key']} -->
+            <!-- cam_launcher_{st.session_state['cam_shot_key']} -->
             <style>
               * {{ box-sizing: border-box; margin: 0; padding: 0; }}
               body {{
@@ -2508,68 +2579,156 @@ with tab_cam_scan:
 
             <script>
             (function() {{
-              const pDoc = window.parent.document;
+              const pWin = window.parent;
+              const pDoc = pWin.document;
 
-              function getReceiverUploader() {{
-                let matched = pDoc.querySelector('div[data-baotin-cam-receiver="1"]');
-                if (!matched || !pDoc.body.contains(matched)) {{
-                  matched = null;
-                  const uploaders = pDoc.querySelectorAll('div[data-testid="stFileUploader"]');
-                  for (let i = 0; i < uploaders.length; i++) {{
-                    const up = uploaders[i];
-                    const txt = up.textContent || "";
-                    if (txt.includes("__HIDDEN_CAM_BATCH_RECEIVER__")) {{
-                      matched = up;
-                      matched.setAttribute("data-baotin-cam-receiver", "1");
-                      break;
-                    }}
-                  }}
+              function hideReceiverBox() {{
+                const ta = pDoc.querySelector('textarea[aria-label="__HIDDEN_CAM_CHUNK_RX__"]');
+                if (!ta) return null;
+                const container = ta.closest('div[data-testid="stTextArea"]') || ta.parentElement;
+                if (container) {{
+                  container.style.position = "fixed";
+                  container.style.right = "2px";
+                  container.style.bottom = "2px";
+                  container.style.width = "2px";
+                  container.style.height = "2px";
+                  container.style.opacity = "0.01";
+                  container.style.overflow = "hidden";
+                  container.style.zIndex = "-1";
                 }}
-                if (matched) {{
-                  matched.style.position = "fixed";
-                  matched.style.left = "0px";
-                  matched.style.bottom = "0px";
-                  matched.style.width = "1px";
-                  matched.style.height = "1px";
-                  matched.style.opacity = "0.01";
-                  matched.style.overflow = "hidden";
-                  matched.style.pointerEvents = "none";
-                  matched.style.zIndex = "-1";
-                }}
-                return matched;
+                return ta;
               }}
 
-              getReceiverUploader();
-              if (!window.parent.__baotinHideCamReceiverObs) {{
-                window.parent.__baotinHideCamReceiverObs = new MutationObserver(getReceiverUploader);
-                window.parent.__baotinHideCamReceiverObs.observe(pDoc.body, {{ childList: true, subtree: true }});
+              hideReceiverBox();
+              if (!pWin.__baotinHideCamChunkObs) {{
+                pWin.__baotinHideCamChunkObs = new MutationObserver(hideReceiverBox);
+                pWin.__baotinHideCamChunkObs.observe(pDoc.body, {{ childList: true, subtree: true }});
               }}
 
-              function pushFilesViaHttpUploader(filesArray) {{
-                if (!filesArray || filesArray.length === 0) return false;
-                const up = getReceiverUploader();
-                if (!up) return false;
-                const targetInput = up.querySelector('input[type="file"]');
-                if (!targetInput) return false;
+              function commitPacketToTextarea(packetJsonStr) {{
+                const ta = hideReceiverBox();
+                if (!ta) return false;
 
                 try {{
-                  const dt = new DataTransfer();
-                  filesArray.forEach(function(f) {{
-                    dt.items.add(f);
+                  ta.focus({{ preventScroll: true }});
+                }} catch (e) {{}}
+
+                const proto = pWin.HTMLTextAreaElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+                setter.call(ta, packetJsonStr);
+
+                ta.dispatchEvent(new pWin.Event("input", {{ bubbles: true }}));
+                ta.dispatchEvent(new pWin.Event("change", {{ bubbles: true }}));
+
+                setTimeout(function() {{
+                  ta.dispatchEvent(new pWin.KeyboardEvent("keydown", {{
+                    key: "Enter",
+                    code: "Enter",
+                    keyCode: 13,
+                    which: 13,
+                    ctrlKey: true,
+                    metaKey: true,
+                    bubbles: true
+                  }}));
+                  try {{ ta.blur(); }} catch (e2) {{}}
+                  ta.dispatchEvent(new pWin.FocusEvent("blur", {{ bubbles: true }}));
+                }}, 30);
+
+                return true;
+              }}
+
+              function sendImagesInSmallChunks(dataUrlList, onProgress, onFinished, onError) {{
+                const CHUNK_SIZE = 120000; // 120KB/gói -> luôn dưới ngưỡng 1MB WebSocket
+                const sid = String(Date.now()) + "_" + Math.floor(Math.random() * 10000);
+                const meta = [];
+                const rawB64Parts = [];
+
+                for (let i = 0; i < dataUrlList.length; i++) {{
+                  const dUrl = dataUrlList[i];
+                  const commaPos = dUrl.indexOf(",");
+                  const pureB64 = commaPos >= 0 ? dUrl.slice(commaPos + 1) : dUrl;
+                  rawB64Parts.push(pureB64);
+                  meta.push({{
+                    name: "Camera_Trang_" + (i + 1) + "_" + Date.now() + ".jpg",
+                    len: pureB64.length
                   }});
-                  targetInput.files = dt.files;
-                  targetInput.dispatchEvent(new Event("change", {{ bubbles: true }}));
-                  return true;
-                }} catch (err) {{
-                  return false;
                 }}
+
+                const fullB64 = rawB64Parts.join("");
+                const totalChunks = Math.max(1, Math.ceil(fullB64.length / CHUNK_SIZE));
+                let curIdx = 0;
+                let retries = 0;
+                let sentTime = 0;
+
+                function dispatchCurrentChunk() {{
+                  const slice = fullB64.slice(curIdx * CHUNK_SIZE, (curIdx + 1) * CHUNK_SIZE);
+                  const pkt = JSON.stringify({{
+                    sid: sid,
+                    idx: curIdx,
+                    total: totalChunks,
+                    chunk: slice,
+                    meta: curIdx === totalChunks - 1 ? meta : []
+                  }});
+                  const ok = commitPacketToTextarea(pkt);
+                  if (!ok) {{
+                    onError("Không kết nối được ô nhận dữ liệu.");
+                    return;
+                  }}
+                  sentTime = Date.now();
+                  const pct = Math.min(99, Math.round(((curIdx + 1) / totalChunks) * 100));
+                  onProgress(pct);
+                }}
+
+                dispatchCurrentChunk();
+
+                const pollTimer = setInterval(function() {{
+                  const ackEl = pDoc.getElementById("btCamAck");
+                  if (ackEl) {{
+                    const doneSidAttr = ackEl.getAttribute("data-done-sid") || "";
+                    if (doneSidAttr === sid) {{
+                      clearInterval(pollTimer);
+                      onProgress(100);
+                      onFinished();
+                      return;
+                    }}
+
+                    const ackSidAttr = ackEl.getAttribute("data-sid") || "";
+                    const ackCntAttr = parseInt(ackEl.getAttribute("data-count") || "0", 10);
+                    if (ackSidAttr === sid && ackCntAttr >= curIdx + 1) {{
+                      curIdx += 1;
+                      retries = 0;
+                      if (curIdx >= totalChunks) {{
+                        // Chờ thêm 1 nhịp để Python hoàn tất st.rerun()
+                        sentTime = Date.now();
+                      }} else {{
+                        dispatchCurrentChunk();
+                      }}
+                      return;
+                    }}
+                  }}
+
+                  if (Date.now() - sentTime > 3000) {{
+                    if (curIdx >= totalChunks) {{
+                      clearInterval(pollTimer);
+                      onFinished();
+                      return;
+                    }}
+                    if (retries < 3) {{
+                      retries += 1;
+                      dispatchCurrentChunk();
+                    }} else {{
+                      clearInterval(pollTimer);
+                      onError("Mạng chậm khi gửi ảnh, vui lòng thử chụp ít trang hơn mỗi lượt.");
+                    }}
+                  }}
+                }}, 120);
               }}
 
               async function openContinuousCamera() {{
                 const oldOverlay = pDoc.getElementById("baotinMultiCamOverlay");
                 if (oldOverlay) oldOverlay.remove();
 
-                getReceiverUploader();
+                hideReceiverBox();
 
                 let stream = null;
                 let torchOn = false;
@@ -2591,52 +2750,36 @@ with tab_cam_scan:
                   "-webkit-user-select: none"
                 ].join(";");
 
-                overlay.innerHTML = `
-                  <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:rgba(0,0,0,0.78); color:#fff; z-index:2;">
-                    <button id="btCamCancelBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 12px; font-size:14px; font-weight:600; cursor:pointer;">
-                      ✖️ Hủy
-                    </button>
-                    <div id="btCamCounter" style="font-size:15px; font-weight:700; color:#4fc3f7;">
-                      📄 Đã chụp: 0 trang
-                    </div>
-                    <div style="display:flex; gap:8px;">
-                      <button id="btCamTorchBtn" type="button" style="display:none; background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">
-                        🔦
-                      </button>
-                      <button id="btCamFlipBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">
-                        🔄
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style="position:relative; flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#000;">
-                    <video id="btCamVideo" autoplay playsinline muted style="width:100%; height:100%; object-fit:contain;"></video>
-                    <div id="btCamFlashFx" style="position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; transition:opacity 0.14s ease;"></div>
-                    <div style="position:absolute; inset:6% 5%; border:2px dashed rgba(255,255,255,0.45); border-radius:10px; pointer-events:none;"></div>
-                    <div id="btCamFallbackBox" style="display:none; position:absolute; inset:0; background:#111; color:#fff; flex-direction:column; align-items:center; justify-content:center; padding:24px; text-align:center; gap:14px;">
-                      <div style="font-size:16px; font-weight:600;">Trình duyệt chưa cấp quyền mở camera trực tiếp.</div>
-                      <label style="background:#1976d2; color:#fff; padding:12px 20px; border-radius:10px; font-weight:700; cursor:pointer;">
-                        📸 Chụp / Chọn ảnh từ máy
-                        <input id="btCamFallbackInput" type="file" accept="image/*" multiple style="display:none;" />
-                      </label>
-                    </div>
-                  </div>
-
-                  <div style="background:rgba(0,0,0,0.88); padding:10px 12px 18px 12px; display:flex; flex-direction:column; gap:10px; z-index:2;">
-                    <div id="btCamThumbStrip" style="display:flex; gap:8px; overflow-x:auto; min-height:58px; align-items:center; padding-bottom:2px;">
-                      <span style="color:#aaa; font-size:13px;">Canh thẳng trang tài liệu vào khung và bấm chụp từng tờ...</span>
-                    </div>
-
-                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-                      <button id="btCamSnapBtn" type="button" style="flex:1.25; height:54px; border:none; border-radius:12px; background:linear-gradient(135deg, #0288d1, #26c6da); color:#fff; font-size:16px; font-weight:800; cursor:pointer; box-shadow:0 3px 12px rgba(2,136,209,0.45);">
-                        📸 CHỤP TRANG
-                      </button>
-                      <button id="btCamDoneBtn" type="button" style="flex:1; height:54px; border:none; border-radius:12px; background:#2e7d32; color:#fff; font-size:15px; font-weight:800; cursor:pointer;">
-                        ✅ XONG & TẮT CAMERA
-                      </button>
-                    </div>
-                  </div>
-                `;
+                overlay.innerHTML =
+                  '<div style="display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:rgba(0,0,0,0.78); color:#fff; z-index:2;">' +
+                    '<button id="btCamCancelBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 12px; font-size:14px; font-weight:600; cursor:pointer;">✖️ Hủy</button>' +
+                    '<div id="btCamCounter" style="font-size:15px; font-weight:700; color:#4fc3f7;">📄 Đã chụp: 0 trang</div>' +
+                    '<div style="display:flex; gap:8px;">' +
+                      '<button id="btCamTorchBtn" type="button" style="display:none; background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">🔦</button>' +
+                      '<button id="btCamFlipBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">🔄</button>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div style="position:relative; flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#000;">' +
+                    '<video id="btCamVideo" autoplay playsinline muted style="width:100%; height:100%; object-fit:contain;"></video>' +
+                    '<div id="btCamFlashFx" style="position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; transition:opacity 0.14s ease;"></div>' +
+                    '<div style="position:absolute; inset:6% 5%; border:2px dashed rgba(255,255,255,0.45); border-radius:10px; pointer-events:none;"></div>' +
+                    '<div id="btCamFallbackBox" style="display:none; position:absolute; inset:0; background:#111; color:#fff; flex-direction:column; align-items:center; justify-content:center; padding:24px; text-align:center; gap:14px;">' +
+                      '<div style="font-size:16px; font-weight:600;">Trình duyệt chưa cấp quyền mở camera trực tiếp.</div>' +
+                      '<label style="background:#1976d2; color:#fff; padding:12px 20px; border-radius:10px; font-weight:700; cursor:pointer;">' +
+                        '📸 Chụp / Chọn ảnh từ máy' +
+                        '<input id="btCamFallbackInput" type="file" accept="image/*" multiple style="display:none;" />' +
+                      '</label>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div style="background:rgba(0,0,0,0.88); padding:10px 12px 18px 12px; display:flex; flex-direction:column; gap:10px; z-index:2;">' +
+                    '<div id="btCamThumbStrip" style="display:flex; gap:8px; overflow-x:auto; min-height:58px; align-items:center; padding-bottom:2px;">' +
+                      '<span style="color:#aaa; font-size:13px;">Canh thẳng trang tài liệu vào khung và bấm chụp từng tờ...</span>' +
+                    '</div>' +
+                    '<div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">' +
+                      '<button id="btCamSnapBtn" type="button" style="flex:1.25; height:54px; border:none; border-radius:12px; background:linear-gradient(135deg, #0288d1, #26c6da); color:#fff; font-size:16px; font-weight:800; cursor:pointer; box-shadow:0 3px 12px rgba(2,136,209,0.45);">📸 CHỤP TRANG</button>' +
+                      '<button id="btCamDoneBtn" type="button" style="flex:1; height:54px; border:none; border-radius:12px; background:#2e7d32; color:#fff; font-size:15px; font-weight:800; cursor:pointer;">✅ XONG & TẮT CAMERA</button>' +
+                    '</div>' +
+                  '</div>';
 
                 pDoc.body.appendChild(overlay);
 
@@ -2661,21 +2804,25 @@ with tab_cam_scan:
 
                 function closeCamera(shouldSend) {{
                   stopStream();
-                  const filesToSend = shouldSend ? capturedList.map(function(item) {{ return item.file; }}) : [];
-                  if (filesToSend.length > 0) {{
+                  if (shouldSend && capturedList.length > 0) {{
                     snapBtn.disabled = true;
                     doneBtn.disabled = true;
-                    doneBtn.textContent = "⏳ Đang nạp " + filesToSend.length + " trang...";
-                    const ok = pushFilesViaHttpUploader(filesToSend);
-                    setTimeout(function() {{
-                      capturedList.forEach(function(item) {{ URL.revokeObjectURL(item.url); }});
-                      overlay.remove();
-                      if (!ok) {{
-                        alert("Trình duyệt chưa nhận được ảnh, bạn vui lòng chọn ảnh từ nút 'Chọn Nhiều Ảnh Có Sẵn' bên dưới.");
+                    cancelBtn.disabled = true;
+                    doneBtn.textContent = "⏳ Đang lưu (0%)...";
+                    sendImagesInSmallChunks(
+                      capturedList.slice(),
+                      function(pct) {{
+                        doneBtn.textContent = "⏳ Đang lưu (" + pct + "%)...";
+                      }},
+                      function() {{
+                        overlay.remove();
+                      }},
+                      function(errMsg) {{
+                        overlay.remove();
+                        alert(errMsg);
                       }}
-                    }}, 300);
+                    );
                   }} else {{
-                    capturedList.forEach(function(item) {{ URL.revokeObjectURL(item.url); }});
                     overlay.remove();
                   }}
                 }}
@@ -2692,17 +2839,15 @@ with tab_cam_scan:
                   }}
 
                   thumbStrip.innerHTML = "";
-                  capturedList.forEach(function(item, idx) {{
+                  capturedList.forEach(function(dataUrl, idx) {{
                     const wrap = pDoc.createElement("div");
                     wrap.style.cssText = "position:relative; flex:0 0 auto; width:46px; height:58px; border-radius:6px; overflow:hidden; border:1.5px solid #4fc3f7;";
-                    wrap.innerHTML = `
-                      <img src="${{item.url}}" style="width:100%; height:100%; object-fit:cover;" />
-                      <span style="position:absolute; bottom:1px; left:2px; background:rgba(0,0,0,0.72); color:#fff; font-size:10px; padding:0 4px; border-radius:4px;">${{idx + 1}}</span>
-                      <button type="button" style="position:absolute; top:1px; right:1px; background:#d32f2f; color:#fff; border:none; border-radius:50%; width:16px; height:16px; font-size:11px; line-height:14px; cursor:pointer; padding:0;">×</button>
-                    `;
+                    wrap.innerHTML =
+                      '<img src="' + dataUrl + '" style="width:100%; height:100%; object-fit:cover;" />' +
+                      '<span style="position:absolute; bottom:1px; left:2px; background:rgba(0,0,0,0.72); color:#fff; font-size:10px; padding:0 4px; border-radius:4px;">' + (idx + 1) + '</span>' +
+                      '<button type="button" style="position:absolute; top:1px; right:1px; background:#d32f2f; color:#fff; border:none; border-radius:50%; width:16px; height:16px; font-size:11px; line-height:14px; cursor:pointer; padding:0;">×</button>';
                     wrap.querySelector("button").addEventListener("click", function() {{
-                      const removed = capturedList.splice(idx, 1)[0];
-                      if (removed) URL.revokeObjectURL(removed.url);
+                      capturedList.splice(idx, 1);
                       renderThumbs();
                     }});
                     thumbStrip.appendChild(wrap);
@@ -2758,7 +2903,7 @@ with tab_cam_scan:
                   setTimeout(function() {{ flashFx.style.opacity = "0"; }}, 130);
                   if (navigator.vibrate) navigator.vibrate(35);
 
-                  const maxDim = 2000;
+                  const maxDim = 1800;
                   let cw = videoEl.videoWidth;
                   let ch = videoEl.videoHeight;
                   if (Math.max(cw, ch) > maxDim) {{
@@ -2773,25 +2918,23 @@ with tab_cam_scan:
                   const ctx = canvas.getContext("2d");
                   ctx.drawImage(videoEl, 0, 0, cw, ch);
 
-                  canvas.toBlob(function(blob) {{
-                    if (!blob) return;
-                    const idxNum = capturedList.length + 1;
-                    const file = new File([blob], "Camera_Trang_" + idxNum + "_" + Date.now() + ".jpg", {{
-                      type: "image/jpeg",
-                      lastModified: Date.now()
-                    }});
-                    const url = URL.createObjectURL(blob);
-                    capturedList.push({{ file: file, url: url }});
-                    renderThumbs();
-                  }}, "image/jpeg", 0.88);
+                  const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
+                  capturedList.push(dataUrl);
+                  renderThumbs();
                 }});
 
                 fallbackInput.addEventListener("change", function(e) {{
                   const fls = Array.from(e.target.files || []);
                   fls.forEach(function(f) {{
-                    capturedList.push({{ file: f, url: URL.createObjectURL(f) }});
+                    const reader = new FileReader();
+                    reader.onload = function(ev) {{
+                      if (ev.target && ev.target.result) {{
+                        capturedList.push(ev.target.result);
+                        renderThumbs();
+                      }}
+                    }};
+                    reader.readAsDataURL(f);
                   }});
-                  renderThumbs();
                 }});
 
                 doneBtn.addEventListener("click", function() {{ closeCamera(true); }});
@@ -2806,26 +2949,6 @@ with tab_cam_scan:
             """,
             height=60,
         )
-
-        if cam_batch_files:
-            added_batch = 0
-            for bf in cam_batch_files:
-                bb = bf.getvalue()
-                bh = hashlib.md5(bb).hexdigest()
-                if bh not in st.session_state["cam_scan_seen_hashes"]:
-                    st.session_state["cam_scan_seen_hashes"].add(bh)
-                    st.session_state["cam_scan_pages"].append({
-                        "name": bf.name,
-                        "bytes": bb,
-                        "rot": 0,
-                        "fine_angle": 0.0,
-                        "crop_mode_override": None
-                    })
-                    added_batch += 1
-            if added_batch > 0:
-                st.session_state["cam_shot_key"] += 1
-                st.toast(f"✅ Đã nạp {added_batch} trang vừa chụp từ camera!")
-                st.rerun()
 
         # 2. CHỌN NHIỀU ẢNH TỪ THƯ VIỆN HOẶC MỞ WEBCAM LAPTOP
         col_src1, col_src2 = st.columns([1.45, 1.0])
