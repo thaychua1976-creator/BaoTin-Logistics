@@ -957,7 +957,7 @@ def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500):
 
 
 def _khu_nen_mat_ban_ngoai_giay(arr):
-    """Nhận diện phần mặt bàn / phông nền màu (bàn đỏ, bàn gỗ, nền tối) bao quanh tờ giấy và chuyển sang trắng đồng nhất với mặt giấy."""
+    """Chỉ khử màu mặt bàn thực sự (bàn đỏ, bàn gỗ, nền tối) ở viền ngoài tờ giấy; tuyệt đối không loang vào bóng đổ trên giấy."""
     import numpy as np
     from collections import deque
     from PIL import Image
@@ -976,35 +976,26 @@ def _khu_nen_mat_ban_ngoai_giay(arr):
     lum = 0.299 * r + 0.587 * g + 0.114 * b
     sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
 
-    # Ước lượng độ sáng chuẩn của mặt giấy trắng ở vùng trung tâm ảnh
-    cy0, cy1 = sh // 4, max(sh // 4 + 2, (3 * sh) // 4)
-    cx0, cx1 = sw // 4, max(sw // 4 + 2, (3 * sw) // 4)
-    c_lum = lum[cy0:cy1, cx0:cx1]
-    c_sat = sat[cy0:cy1, cx0:cx1]
-    paper_samples = c_lum[(c_sat < 36.0) & (c_lum > 135.0)]
-    if paper_samples.size >= 20:
-        paper_lum = float(np.clip(np.percentile(paper_samples, 75), 165.0, 250.0))
-    else:
-        paper_lum = 215.0
+    # Chỉ coi là mặt bàn khi có màu đậm rõ rệt (sat > 44, vd bàn đỏ/gỗ) hoặc tối hẳn (lum < 110)
+    # Bóng đổ trên giấy trắng có sat thấp (< 35) và lum > 115 nên không bao giờ bị nhầm
+    is_colored_or_dark = (sat > 44.0) | (lum < 110.0)
 
-    # Vùng nền mặt bàn (màu đỏ/vàng/nâu hoặc tối hơn mặt giấy trắng)
-    is_colored_or_dark = (sat > 28.0) | (lum < (paper_lum - 30.0))
-
-    # Phân biệt mặt bàn đồng màu diện rộng với con dấu đỏ nằm sát mép (con dấu luôn có nền trắng xen kẽ bên trong)
-    pad_sat = np.pad(sat, 2, mode="edge")
-    pad_lum = np.pad(lum, 2, mode="edge")
-    min_sat_nb = pad_sat[2:2 + sh, 2:2 + sw].copy()
-    max_lum_nb = pad_lum[2:2 + sh, 2:2 + sw].copy()
-    for dy in (-2, 0, 2):
-        for dx in (-2, 0, 2):
+    pad_sat = np.pad(sat, 1, mode="edge")
+    pad_lum = np.pad(lum, 1, mode="edge")
+    min_sat_nb = pad_sat[1:1 + sh, 1:1 + sw].copy()
+    max_lum_nb = pad_lum[1:1 + sh, 1:1 + sw].copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
             if dx == 0 and dy == 0:
                 continue
-            min_sat_nb = np.minimum(min_sat_nb, pad_sat[2 + dy:2 + dy + sh, 2 + dx:2 + dx + sw])
-            max_lum_nb = np.maximum(max_lum_nb, pad_lum[2 + dy:2 + dy + sh, 2 + dx:2 + dx + sw])
+            min_sat_nb = np.minimum(min_sat_nb, pad_sat[1 + dy:1 + dy + sh, 1 + dx:1 + dx + sw])
+            max_lum_nb = np.maximum(max_lum_nb, pad_lum[1 + dy:1 + dy + sh, 1 + dx:1 + dx + sw])
 
-    is_solid_table = is_colored_or_dark & ((min_sat_nb > 20.0) | (max_lum_nb < (paper_lum - 24.0)))
+    is_solid_table = is_colored_or_dark & ((min_sat_nb > 34.0) | (max_lum_nb < 118.0))
 
-    # Loang từ 4 cạnh ngoài khung ảnh vào trong, dừng lại ngay tại viền tờ giấy trắng -> không bao giờ chạm tới mộc đỏ bên trong giấy
+    # Chỉ cho phép loang từ 4 cạnh vào tối đa 25% chiều rộng/cao để bảo vệ tuyệt đối phần nội dung bên trong tờ giấy
+    max_dy = int(sh * 0.25)
+    max_dx = int(sw * 0.25)
     visited = np.zeros((sh, sw), dtype=np.uint8)
     q = deque()
 
@@ -1034,21 +1025,23 @@ def _khu_nen_mat_ban_ngoai_giay(arr):
         x_max = min(sw - 1, x + 1)
         for ny in range(y_min, y_max + 1):
             for nx in range(x_min, x_max + 1):
-                if not visited[ny, nx] and is_solid_table[ny, nx]:
+                if visited[ny, nx]:
+                    continue
+                if ny > max_dy and ny < (sh - 1 - max_dy) and nx > max_dx and nx < (sw - 1 - max_dx):
+                    continue
+                if is_solid_table[ny, nx]:
                     visited[ny, nx] = 1
                     q.append((ny, nx))
 
-    # Mở rộng nhẹ 2 pixel để khử sạch viền màu mảnh tại ranh giới giấy - mặt bàn
     dilated = visited.copy()
-    for _ in range(2):
-        p = np.pad(dilated, 1, mode="edge")
-        dilated = np.maximum.reduce([
-            p[1:1 + sh, 1:1 + sw],
-            p[0:sh, 1:1 + sw],
-            p[2:2 + sh, 1:1 + sw],
-            p[1:1 + sh, 0:sw],
-            p[1:1 + sh, 2:2 + sw],
-        ])
+    p = np.pad(dilated, 1, mode="edge")
+    dilated = np.maximum.reduce([
+        p[1:1 + sh, 1:1 + sw],
+        p[0:sh, 1:1 + sw],
+        p[2:2 + sh, 1:1 + sw],
+        p[1:1 + sh, 0:sw],
+        p[1:1 + sh, 2:2 + sw],
+    ])
 
     mask_pil = Image.fromarray((dilated * 255).astype(np.uint8), mode="L").resize(
         (w, h), Image.Resampling.BILINEAR
@@ -1057,8 +1050,8 @@ def _khu_nen_mat_ban_ngoai_giay(arr):
     return arr * (1.0 - alpha) + 255.0 * alpha
 
 
-def _loc_nhieu_giu_bien(arr, strength=0.18):
-    """Làm mịn hạt nhiễu và vệt mờ nhẹ trên nền giấy sáng, giữ nguyên nét chữ mảnh và con dấu."""
+def _loc_nhieu_giu_bien(arr, strength=0.14):
+    """Làm mịn hạt nhiễu nhẹ trên nền giấy sáng, giữ nguyên toàn bộ nét chữ mảnh và con dấu."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -1068,11 +1061,11 @@ def _loc_nhieu_giu_bien(arr, strength=0.18):
     r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
     lum = 0.299 * r + 0.587 * g + 0.114 * b
     sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
-    is_paper_zone = (lum > 150.0) & (sat < 34.0)
+    is_paper_zone = (lum > 175.0) & (sat < 26.0)
 
     padded = np.pad(arr, ((1, 1), (1, 1), (0, 0)), mode="edge")
-    sum_rgb = arr * 3.0
-    w_total = np.full((h, w, 1), 3.0, dtype=np.float32)
+    sum_rgb = arr * 4.0
+    w_total = np.full((h, w, 1), 4.0, dtype=np.float32)
 
     for dy in (-1, 0, 1):
         for dx in (-1, 0, 1):
@@ -1084,8 +1077,8 @@ def _loc_nhieu_giu_bien(arr, strength=0.18):
                 + np.abs(nb[:, :, 1] - arr[:, :, 1])
                 + np.abs(nb[:, :, 2] - arr[:, :, 2])
             )
-            max_diff = np.where(is_paper_zone, 32.0, 15.0)
-            eff_str = np.where(is_paper_zone, float(strength) * 1.75, float(strength))
+            max_diff = np.where(is_paper_zone, 22.0, 12.0)
+            eff_str = np.where(is_paper_zone, float(strength) * 1.4, float(strength))
             wt = np.where(diff < max_diff, (1.0 - diff / max_diff) * eff_str, 0.0)[:, :, None]
             sum_rgb += nb * wt
             w_total += wt
@@ -1098,8 +1091,8 @@ def _loc_nhieu_giu_bien(arr, strength=0.18):
     return out
 
 
-def _khu_mo_unsharp(arr, amount=0.95):
-    """Khử mờ & tăng độ sắc cạnh từng nét chữ (khóa tuyệt đối vùng nền trắng để không tạo vết nhèm)."""
+def _khu_mo_unsharp(arr, amount=0.85):
+    """Tăng độ sắc cạnh từng nét chữ mảnh và đường viền."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -1136,14 +1129,14 @@ def _khu_mo_unsharp(arr, amount=0.95):
     detail_fine = orig_in - fine_blur
     detail_med = orig_in - blur2_in
     lum_in = 0.299 * orig_in[:, :, 0] + 0.587 * orig_in[:, :, 1] + 0.114 * orig_in[:, :, 2]
-    not_white_bg = (lum_in < 228.0)[:, :, None]
+    not_pure_bg = (lum_in < 242.0)[:, :, None]
 
     boost = detail_fine * (float(amount) * 0.85) + detail_med * (float(amount) * 0.65)
-    has_edge = (np.abs(detail_fine) > 2.4) | (np.abs(detail_med) > 3.0)
+    has_edge = (np.abs(detail_fine) > 2.0) | (np.abs(detail_med) > 2.5)
 
     out = arr.copy()
     out[1:h - 1, 1:w - 1] = np.where(
-        has_edge & not_white_bg,
+        has_edge & not_pure_bg,
         np.clip(np.rint(orig_in + boost), 0.0, 255.0),
         orig_in,
     )
@@ -1216,7 +1209,7 @@ def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
 
 
 def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoise_level="balanced"):
-    """Khử sạch bóng đổ và vết nhèm sau nội dung; giữ nguyên mộc đỏ tươi và chữ ký xanh trên nền trắng tinh."""
+    """Khử bóng đổ & vết nhèm nhưng bảo toàn 100% nét chữ mảnh, dấu chấm và mộc đỏ bằng tương phản cục bộ."""
     import numpy as np
 
     bg = fine_bg * 0.72 + coarse_bg * 0.28
@@ -1228,41 +1221,56 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
     blueness = nb - np.maximum(nr, ng)
     sat = np.maximum(np.maximum(nr, ng), nb) - np.minimum(np.minimum(nr, ng), nb)
 
-    # Hạ ngưỡng trắng để triệt tiêu hoàn toàn vết nhèm xám mờ phía sau chữ
-    white_cut = 186.0 if denoise_level == "strong" else (210.0 if denoise_level == "soft" else 196.0)
+    # Tính độ sáng trung bình cục bộ 7x7 (Integral Image) để phát hiện chính xác nét chữ mảnh / dấu chấm
+    pad_l = np.pad(lum, 3, mode="edge")
+    ii = np.pad(pad_l, ((1, 0), (1, 0)), mode="constant").cumsum(axis=0).cumsum(axis=1)
+    local_mean = (ii[7:, 7:] - ii[:-7, 7:] - ii[7:, :-7] + ii[:-7, :-7]) / 49.0
+    local_drop = local_mean - lum
+    is_fine_stroke = local_drop > 10.5
+
+    # Giữ ngưỡng trắng an toàn (214 - 232) để không bao giờ xóa mất chữ in nhạt
+    white_cut = 214.0 if denoise_level == "strong" else (232.0 if denoise_level == "soft" else 224.0)
 
     if filter_mode == "bw":
-        gamma_bw = 2.25 if denoise_level == "strong" else (1.75 if denoise_level == "soft" else 2.00)
-        bw_norm = np.clip((lum - 56.0) / max(1.0, (white_cut - 56.0)), 0.0, 1.0)
-        bw_val = np.where(lum >= white_cut, 255.0, np.power(bw_norm, gamma_bw) * 255.0)
+        gamma_bw = 1.65 if denoise_level == "strong" else (1.35 if denoise_level == "soft" else 1.50)
+        is_bg_bw = (~is_fine_stroke) & (lum >= white_cut)
+        bw_norm = np.clip((lum - 36.0) / max(1.0, (white_cut - 36.0)), 0.0, 1.0)
+        bw_val = np.where(is_bg_bw, 255.0, np.power(bw_norm, gamma_bw) * 255.0)
+        bw_val = np.where(is_fine_stroke, np.minimum(bw_val, np.maximum(0.0, lum - local_drop * 1.45)), bw_val)
         out = np.stack([bw_val, bw_val, bw_val], axis=-1)
         return np.clip(np.rint(out), 0.0, 255.0)
 
     if filter_mode == "color-doc":
-        is_bg = (lum >= white_cut) & (sat < 36.0)
-        nr = np.where(is_bg, 255.0, np.clip((nr - 12.0) * 1.05, 0.0, 255.0))
-        ng = np.where(is_bg, 255.0, np.clip((ng - 12.0) * 1.05, 0.0, 255.0))
-        nb = np.where(is_bg, 255.0, np.clip((nb - 12.0) * 1.05, 0.0, 255.0))
+        is_bg = (~is_fine_stroke) & (lum >= white_cut) & (sat < 30.0)
+        nr = np.where(is_bg, 255.0, np.clip((nr - 8.0) * 1.04, 0.0, 255.0))
+        ng = np.where(is_bg, 255.0, np.clip((ng - 8.0) * 1.04, 0.0, 255.0))
+        nb = np.where(is_bg, 255.0, np.clip((nb - 8.0) * 1.04, 0.0, 255.0))
         out = np.stack([nr, ng, nb], axis=-1)
         return np.clip(np.rint(out), 0.0, 255.0)
 
-    # Nhận diện mộc đỏ & chữ ký xanh trên tờ giấy
-    is_red_stamp = (redness > 19.0) & (nr > 80.0) & (lum < 228.0)
-    is_blue_ink = (~is_red_stamp) & (blueness > 17.0) & (nb > 70.0) & (lum < 228.0)
+    # Mở rộng nhận diện mộc đỏ & chữ ký xanh (bắt được cả nét mộc mảnh và mực ký nhạt)
+    is_red_stamp = (redness > 12.5) & (nr > 75.0) & (lum < 242.0)
+    is_blue_ink = (~is_red_stamp) & (blueness > 12.0) & (nb > 65.0) & (lum < 242.0)
 
-    nr_red = np.minimum(255.0, nr * 1.09 + 8.0)
-    ng_red = np.maximum(0.0, ng * 0.64)
-    nb_red = np.maximum(0.0, nb * 0.64)
+    nr_red = np.minimum(255.0, nr * 1.06 + 6.0)
+    ng_red = np.maximum(0.0, ng * 0.62)
+    nb_red = np.maximum(0.0, nb * 0.62)
 
-    nr_blue = np.maximum(0.0, nr * 0.68)
-    ng_blue = np.maximum(0.0, ng * 0.80)
-    nb_blue = np.minimum(255.0, nb * 1.11 + 8.0)
+    nr_blue = np.maximum(0.0, nr * 0.66)
+    ng_blue = np.maximum(0.0, ng * 0.78)
+    nb_blue = np.minimum(255.0, nb * 1.09 + 6.0)
 
-    gamma_val = 2.25 if denoise_level == "strong" else (1.75 if denoise_level == "soft" else 2.02)
-    is_clean_paper = ((lum >= white_cut) & (sat < 36.0)) | ((lum >= (white_cut + 8.0)) & (sat < 48.0))
+    gamma_val = 1.65 if denoise_level == "strong" else (1.35 if denoise_level == "soft" else 1.50)
+    is_clean_paper = (~is_fine_stroke) & (~is_red_stamp) & (~is_blue_ink) & (lum >= white_cut) & (sat < 32.0)
 
-    t = np.clip((lum - 56.0) / max(1.0, (white_cut - 56.0)), 0.0, 1.0)
+    t = np.clip((lum - 36.0) / max(1.0, (white_cut - 36.0)), 0.0, 1.0)
     clean_lum = np.where(is_clean_paper, 255.0, np.power(t, gamma_val) * 255.0)
+    # Kéo đậm thêm các nét chữ mảnh / dấu chấm để chữ luôn sắc nét, không bị đứt nét
+    clean_lum = np.where(
+        is_fine_stroke,
+        np.minimum(clean_lum, np.maximum(0.0, lum - local_drop * 1.45)),
+        clean_lum,
+    )
     ratio = np.where(lum > 1.0, clean_lum / lum, 0.0)
 
     nr_neu = np.where(is_clean_paper, 255.0, np.minimum(255.0, nr * ratio))
@@ -1273,17 +1281,78 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
     out_g = np.where(is_red_stamp, ng_red, np.where(is_blue_ink, ng_blue, ng_neu))
     out_b = np.where(is_red_stamp, nb_red, np.where(is_blue_ink, nb_blue, nb_neu))
 
-    # Khóa thêm lớp nền gần trắng sau cùng để loại sạch quầng nhèm quanh nét chữ
-    out_lum = 0.299 * out_r + 0.587 * out_g + 0.114 * out_b
-    out_sat = np.maximum(np.maximum(out_r, out_g), out_b) - np.minimum(np.minimum(out_r, out_g), out_b)
-    snap_white = (~is_red_stamp) & (~is_blue_ink) & (out_lum > 236.0) & (out_sat < 26.0)
-
-    out_r = np.where(snap_white, 255.0, out_r)
-    out_g = np.where(snap_white, 255.0, out_g)
-    out_b = np.where(snap_white, 255.0, out_b)
-
     out = np.stack([out_r, out_g, out_b], axis=-1)
     return np.clip(np.rint(out), 0.0, 255.0)
+
+
+def _can_thang_trang_scan(pil_img):
+    """Tự động đo góc nghiêng dòng chữ và xoay thẳng trang tài liệu với nền trắng."""
+    import numpy as np
+    from PIL import Image
+
+    w, h = pil_img.size
+    if w < 40 or h < 40:
+        return pil_img, 0.0
+
+    scale = min(1.0, 560.0 / float(max(w, h)))
+    sw = max(32, int(round(w * scale)))
+    sh = max(32, int(round(h * scale)))
+    gray = np.asarray(pil_img.convert("L").resize((sw, sh), Image.Resampling.BILINEAR), dtype=np.float32)
+
+    y0, y1 = int(sh * 0.10), int(sh * 0.90)
+    x0, x1 = int(sw * 0.10), int(sw * 0.90)
+    roi = gray[y0:y1, x0:x1]
+    if roi.size < 200:
+        return pil_img, 0.0
+
+    p15 = float(np.percentile(roi, 15))
+    p75 = float(np.percentile(roi, 75))
+    if (p75 - p15) < 18.0:
+        return pil_img, 0.0
+
+    thresh = min(p75 - 12.0, max(p15 + 15.0, (p15 + p75) * 0.48))
+    ink_mask = Image.fromarray(((roi < thresh) * 255).astype(np.uint8), mode="L")
+
+    def _score_angle(deg):
+        rot_m = ink_mask.rotate(deg, resample=Image.Resampling.BILINEAR, expand=False, fillcolor=0)
+        arr_m = np.asarray(rot_m, dtype=np.float32)
+        row_proj = arr_m.sum(axis=1)
+        if row_proj.size < 4:
+            return 0.0
+        return float(np.var(np.diff(row_proj)))
+
+    zero_score = _score_angle(0.0)
+    best_angle = 0.0
+    best_score = zero_score
+
+    for step_idx in range(-14, 15):
+        ang = step_idx * 0.5
+        if ang == 0.0:
+            continue
+        sc = _score_angle(ang)
+        if sc > best_score:
+            best_score = sc
+            best_angle = ang
+
+    for fine_idx in range(-4, 5):
+        ang = round(best_angle + fine_idx * 0.1, 2)
+        if abs(ang) > 7.5 or ang == 0.0:
+            continue
+        sc = _score_angle(ang)
+        if sc > best_score:
+            best_score = sc
+            best_angle = ang
+
+    if abs(best_angle) < 0.25 or best_score <= zero_score * 1.03:
+        return pil_img, 0.0
+
+    straightened = pil_img.rotate(
+        best_angle,
+        resample=Image.Resampling.BICUBIC,
+        expand=True,
+        fillcolor=(255, 255, 255),
+    )
+    return straightened, round(float(best_angle), 2)
 
 
 def _xu_ly_camera_scan_theo_index(
@@ -1296,7 +1365,7 @@ def _xu_ly_camera_scan_theo_index(
     fine_angle_deg=0.0,
     max_side=2500
 ):
-    """Quy trình xử lý Camera Scan -> PDF sạch vệt nhèm, khử màu mặt bàn nền, sắc nét, giữ nguyên mộc đỏ & chữ ký xanh."""
+    """Quy trình xử lý Camera Scan -> PDF: nền trắng sạch, khử nền bàn màu, bảo toàn 100% chữ mảnh, mộc đỏ & chữ ký xanh."""
     import numpy as np
     from PIL import Image, ImageOps, ImageFilter
 
@@ -1308,7 +1377,7 @@ def _xu_ly_camera_scan_theo_index(
         abs(quad[0][0]) < 1e-5 and abs(quad[0][1]) < 1e-5
         and abs(quad[1][0] - 1.0) < 1e-5 and abs(quad[1][1]) < 1e-5
         and abs(quad[2][0] - 1.0) < 1e-5 and abs(quad[2][1] - 1.0) < 1e-5
-        and abs(quad[3][0]) < 1e-5 and abs(quad[3][1] - 1.0) < 1e-5
+        and abs(quad[3][0]) < 1e-5 and abs(quad[3][1]) < 1e-5
     )
 
     if is_full_quad:
@@ -1343,11 +1412,10 @@ def _xu_ly_camera_scan_theo_index(
     is_low_res_cam = cur_longest < 1200
 
     if filter_mode != "original":
-        # 1. Khử màu mặt bàn / phông nền dính phía sau tờ giấy (bàn đỏ, bàn gỗ...) về trắng đồng nhất với giấy
         work_arr = _khu_nen_mat_ban_ngoai_giay(work_arr)
 
-        denoise_strength = 0.25 if denoise_level == "strong" else (0.14 if denoise_level == "soft" else 0.19)
-        deblur_amount = 1.20 if is_low_res_cam else (1.05 if denoise_level == "strong" else (0.68 if denoise_level == "soft" else 0.88))
+        denoise_strength = 0.18 if denoise_level == "strong" else (0.10 if denoise_level == "soft" else 0.14)
+        deblur_amount = 1.05 if is_low_res_cam else (0.95 if denoise_level == "strong" else (0.65 if denoise_level == "soft" else 0.82))
 
         work_arr = _loc_nhieu_giu_bien(work_arr, strength=denoise_strength)
         work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount)
@@ -1362,8 +1430,8 @@ def _xu_ly_camera_scan_theo_index(
             filter_mode=filter_mode,
             denoise_level=denoise_level,
         )
-        work_arr = _loc_nhieu_giu_bien(work_arr, strength=0.14)
-        work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount * 0.40)
+        work_arr = _loc_nhieu_giu_bien(work_arr, strength=0.10)
+        work_arr = _khu_mo_unsharp(work_arr, amount=deblur_amount * 0.35)
 
     res_img = Image.fromarray(np.clip(np.rint(work_arr), 0, 255).astype(np.uint8), mode="RGB")
 
@@ -1378,8 +1446,8 @@ def _xu_ly_camera_scan_theo_index(
         )
 
     if filter_mode != "original":
-        sharp_pct = 130 if (is_low_res_cam or denoise_level == "strong") else (85 if denoise_level == "soft" else 105)
-        res_img = res_img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=sharp_pct, threshold=6))
+        sharp_pct = 115 if (is_low_res_cam or denoise_level == "strong") else (80 if denoise_level == "soft" else 95)
+        res_img = res_img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=sharp_pct, threshold=5))
 
     norm_rot = int(rotation_deg) % 360
     if norm_rot != 0:
