@@ -555,9 +555,9 @@ def xu_ly_anh_scan_a4(pil_img, rotation_deg=0, filter_mode="magic", crop_mode="a
 
 
 # ---------------------------------
-# --- GIẢI THUẬT CAMERA SCAN -> PDF (CHUYỂN THỂ CHÍNH XÁC TỪ INDEX_4.HTML - TAB 5) ---
+# --- GIẢI THUẬT CAMERA SCAN -> PDF (ĐỒNG BỘ HOÀN CHỈNH TỪ INDEX_5.HTML - TAB 5) ---
 def _is_valid_document_quad_index(tl, tr, br, bl):
-    """Kiểm tra tính hợp lệ của 4 đỉnh giấy (tương đương isValidDocumentQuad trong index_4.html)."""
+    """Kiểm tra tính hợp lệ của 4 đỉnh giấy (isValidDocumentQuad trong index_5.html)."""
     if not (tl and tr and br and bl):
         return False
     top_w = math.hypot(tr[0] - tl[0], tr[1] - tl[1])
@@ -600,7 +600,7 @@ def _is_valid_document_quad_index(tl, tr, br, bl):
 
 def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
     """
-    Nhận diện 4 góc tài liệu theo giải thuật detectDocumentQuadFromImage trong index_4.html.
+    Nhận diện 4 góc tài liệu theo giải thuật detectDocumentQuadFromImage trong index_5.html.
     Trả về ((tl_x, tl_y), (tr_x, tr_y), (br_x, br_y), (bl_x, bl_y)) chuẩn hóa [0..1].
     """
     import numpy as np
@@ -736,8 +736,11 @@ def _phat_hien_khung_tai_lieu_camscan(pil_img, crop_mode="auto"):
     return full_quad
 
 
-def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500):
-    """Nắn phẳng tứ giác 4 góc sang hình chữ nhật theo phép nội suy song tuyến tính của index_4.html."""
+def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500, min_side=1850):
+    """
+    Nắn phẳng tứ giác 4 góc sang hình chữ nhật theo nội suy song tuyến tính của index_5.html.
+    Tự động nâng chuẩn độ phân giải (min_side) nếu ảnh chụp camera đầu vào thấp để tránh nhòe chữ.
+    """
     import numpy as np
 
     nat_h, nat_w, _ = src_arr.shape
@@ -753,7 +756,15 @@ def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500):
 
     out_w = max(24, int(round((top_w + bot_w) * 0.5)))
     out_h = max(24, int(round((left_h + right_h) * 0.5)))
-    scale = min(1.0, float(max_side) / max(1, max(out_w, out_h)))
+    longest = max(1, max(out_w, out_h))
+
+    if longest > max_side:
+        scale = float(max_side) / float(longest)
+    elif longest < min_side:
+        scale = min(3.0, float(min_side) / float(longest))
+    else:
+        scale = 1.0
+
     target_w = max(24, int(round(out_w * scale)))
     target_h = max(24, int(round(out_h * scale)))
 
@@ -787,11 +798,11 @@ def _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=2500):
         + src_arr[y1, x0] * w01
         + src_arr[y1, x1] * w11
     )
-    return np.rint(out).astype(np.float32)
+    return np.clip(np.rint(out), 0.0, 255.0).astype(np.float32)
 
 
 def _loc_nhieu_giu_bien(arr, strength=0.26):
-    """Lọc nhiễu hạt bảo toàn biên nét (tương đương applyEdgePreservingDenoise trong index_4.html)."""
+    """Lọc nhiễu hạt bảo toàn biên nét (applyEdgePreservingDenoise trong index_5.html)."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -816,7 +827,7 @@ def _loc_nhieu_giu_bien(arr, strength=0.26):
             sum_rgb += nb * wt
             w_total += wt
 
-    out = np.rint(sum_rgb / w_total)
+    out = np.clip(np.rint(sum_rgb / w_total), 0.0, 255.0)
     out[0, :] = arr[0, :]
     out[-1, :] = arr[-1, :]
     out[:, 0] = arr[:, 0]
@@ -825,7 +836,7 @@ def _loc_nhieu_giu_bien(arr, strength=0.26):
 
 
 def _khu_mo_unsharp(arr, amount=0.68):
-    """Khử mờ đa tỷ lệ 2 tầng chi tiết (tương đương applyDeblurUnsharpMask trong index_4.html)."""
+    """Khử mờ đa tỷ lệ 2 tầng chi tiết (applyDeblurUnsharpMask trong index_5.html)."""
     import numpy as np
 
     h, w, _ = arr.shape
@@ -866,7 +877,7 @@ def _khu_mo_unsharp(arr, amount=0.68):
     out = arr.copy()
     out[1:h - 1, 1:w - 1] = np.where(
         np.abs(detail_med) > 3.0,
-        np.clip(orig_in + boost, 0.0, 255.0),
+        np.clip(np.rint(orig_in + boost), 0.0, 255.0),
         orig_in,
     )
     return out
@@ -919,7 +930,6 @@ def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
 
     smooth_grid /= np.maximum(1.0, w_sum)
 
-    # Nội suy song tuyến tính (sampleIllumGrid) ra kích thước (h, w, 3)
     u = (np.arange(w, dtype=np.float32) + 0.5) / float(w)
     v = (np.arange(h, dtype=np.float32) + 0.5) / float(h)
     fx = np.clip(u * gx - 0.5, 0.0, gx - 1.001)
@@ -944,7 +954,7 @@ def _tinh_luoi_nen_giay_2_ty_le(arr, gx, gy):
 def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoise_level="balanced"):
     """
     Khử bóng đổ và làm sạch tàn dư nền giấy theo giải thuật cleanPaperResidueAndShadows
-    trong index_4.html: giữ mộc đỏ tươi, mực ký xanh, nét chữ đậm và xóa sạch bóng nền.
+    trong index_5.html: giữ mộc đỏ tươi, mực ký xanh, nét chữ đậm và xóa sạch bóng nền.
     """
     import numpy as np
 
@@ -971,30 +981,25 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
         nb = np.where(is_bg, 255.0, nb)
         ink_mask = np.where(is_bg, 0, 1).astype(np.uint8)
     else:
-        # Chế độ 'magic': Scan Chuẩn (Xóa bóng, giữ mộc đỏ & mực màu)
         is_red_stamp = (redness > 20.0) & (nr > 90.0)
         is_blue_ink = (~is_red_stamp) & (blueness > 18.0) & (nb > 72.0)
         is_dark_ink = (~is_red_stamp) & (~is_blue_ink) & (lum < 176.0)
         is_clean_bg = (~is_red_stamp) & (~is_blue_ink) & (~is_dark_ink) & (lum >= 198.0) & (sat < 42.0)
 
-        # Tăng độ tươi cho dấu mộc đỏ
         nr = np.where(is_red_stamp, np.minimum(255.0, nr * 1.07 + 10.0), nr)
         ng = np.where(is_red_stamp, np.maximum(0.0, ng * 0.70), ng)
         nb = np.where(is_red_stamp, np.maximum(0.0, nb * 0.70), nb)
 
-        # Giữ sắc nét cho mực xanh chữ ký
         nr = np.where(is_blue_ink, np.maximum(0.0, nr * 0.76), nr)
         ng = np.where(is_blue_ink, np.maximum(0.0, ng * 0.86), ng)
         nb = np.where(is_blue_ink, np.minimum(255.0, nb * 1.08 + 8.0), nb)
 
-        # Kéo đậm tương phản chữ đen
         contrast = np.clip((lum - 46.0) * 1.24, 0.0, 255.0)
         ratio = np.where(lum > 1.0, contrast / lum, 0.0)
         nr = np.where(is_dark_ink, np.minimum(255.0, nr * ratio), nr)
         ng = np.where(is_dark_ink, np.minimum(255.0, ng * ratio), ng)
         nb = np.where(is_dark_ink, np.minimum(255.0, nb * ratio), nb)
 
-        # Nền giấy sạch -> trắng tinh 255
         nr = np.where(is_clean_bg, 255.0, nr)
         ng = np.where(is_clean_bg, 255.0, ng)
         nb = np.where(is_clean_bg, 255.0, nb)
@@ -1002,7 +1007,6 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
         is_definite_ink = is_red_stamp | is_blue_ink | is_dark_ink
         ink_mask = np.where(is_definite_ink, 1, np.where(is_clean_bg, 0, 2)).astype(np.uint8)
 
-    # Lọc vùng chuyển tiếp (ink_mask == 2): chỉ giữ lại nếu nằm sát nét mực thật (ink_mask == 1)
     radius = 2 if denoise_level == "strong" else 1
     definite_bool = ink_mask == 1
     padded_def = np.pad(definite_bool, radius, mode="constant", constant_values=False)
@@ -1013,14 +1017,14 @@ def _lam_sach_nen_va_bong_do(arr, fine_bg, coarse_bg, filter_mode="magic", denoi
 
     keep_pixel = (ink_mask == 1) | ((ink_mask == 2) & has_near_ink)
     out = np.empty_like(arr)
-    out[:, :, 0] = np.where(keep_pixel, nr, 255.0)
-    out[:, :, 1] = np.where(keep_pixel, ng, 255.0)
-    out[:, :, 2] = np.where(keep_pixel, nb, 255.0)
+    out[:, :, 0] = np.clip(np.rint(np.where(keep_pixel, nr, 255.0)), 0.0, 255.0)
+    out[:, :, 1] = np.clip(np.rint(np.where(keep_pixel, ng, 255.0)), 0.0, 255.0)
+    out[:, :, 2] = np.clip(np.rint(np.where(keep_pixel, nb, 255.0)), 0.0, 255.0)
     return out
 
 
 def _can_thang_trang_scan(pil_img):
-    """Tự động đo và cân thẳng góc nghiêng trang tài liệu (autoDeskewCanvas trong index_4.html)."""
+    """Tự động đo và cân thẳng góc nghiêng trang tài liệu (autoDeskewCanvas trong index_5.html)."""
     import numpy as np
     from PIL import Image
 
@@ -1037,7 +1041,6 @@ def _can_thang_trang_scan(pil_img):
     arr = np.asarray(probe, dtype=np.float32)
     lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
 
-    # Tính lưới sáng cục bộ 24x32 (bách phân vị 88)
     gx, gy = 24, 32
     raw_g = np.empty((gy, gx), dtype=np.float32)
     for cy in range(gy):
@@ -1153,17 +1156,18 @@ def _xu_ly_camera_scan_theo_index(
     max_side=2500
 ):
     """
-    Quy trình xử lý ảnh Camera Scan -> PDF đồng bộ hoàn toàn với Tab 5 của index_4.html:
-    1. Nhận diện & cắt nắn 4 góc tài liệu (auto / content / full).
-    2. Lọc nhiễu giữ biên (applyEdgePreservingDenoise).
-    3. Khử mờ đa tỷ lệ lần 1 (applyDeblurUnsharpMask).
-    4. Ước lượng nền sáng 2 tỷ lệ (lưới 56x72 + 18x24, bách phân vị 88) & khử bóng đổ,
+    Quy trình xử lý ảnh Camera Scan -> PDF đồng bộ hoàn toàn với Tab 5 của index_5.html:
+    1. Nhận diện & cắt nắn 4 góc tài liệu (auto / content / full), tự nâng chuẩn độ phân giải
+       nếu ảnh đầu vào thấp (< 1850px) để giữ sắc nét nét chữ.
+    2. Cân thẳng góc nghiêng tự động (autoDeskewCanvas) & xoay góc tinh chỉnh trước bước làm nét cuối.
+    3. Lọc nhiễu giữ biên (applyEdgePreservingDenoise).
+    4. Khử mờ đa tỷ lệ lần 1 (applyDeblurUnsharpMask).
+    5. Ước lượng nền sáng 2 tỷ lệ (lưới 56x72 + 18x24, bách phân vị 88) & khử bóng đổ,
        giữ nguyên dấu mộc đỏ tươi và mực ký xanh (cleanPaperResidueAndShadows).
-    5. Khử mờ làm nét bổ sung lần 2 (deblurAmount * 0.45).
-    6. Tự động cân thẳng trang (autoDeskewCanvas) + xoay góc tinh chỉnh & góc 90°.
+    6. Khử mờ làm nét bổ sung lần 2 (deblurAmount * 0.45) + tăng nét vi biên cuối.
     """
     import numpy as np
-    from PIL import Image, ImageOps
+    from PIL import Image, ImageOps, ImageFilter
 
     img = ImageOps.exif_transpose(pil_img).convert("RGB")
     nat_w, nat_h = img.size
@@ -1176,18 +1180,41 @@ def _xu_ly_camera_scan_theo_index(
         and abs(quad[3][0]) < 1e-5 and abs(quad[3][1] - 1.0) < 1e-5
     )
 
+    min_target_side = min(max_side, 1850)
+
     if is_full_quad:
-        scale = min(1.0, float(max_side) / max(1, max(nat_w, nat_h)))
+        longest = max(1, max(nat_w, nat_h))
+        if longest > max_side:
+            scale = float(max_side) / float(longest)
+        elif longest < min_target_side:
+            scale = min(3.0, float(min_target_side) / float(longest))
+        else:
+            scale = 1.0
+
         target_w = max(24, int(round(nat_w * scale)))
         target_h = max(24, int(round(nat_h * scale)))
         if target_w != nat_w or target_h != nat_h:
-            warped_pil = img.resize((target_w, target_h), Image.Resampling.BILINEAR)
+            warped_pil = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
         else:
             warped_pil = img
-        work_arr = np.asarray(warped_pil, dtype=np.float32).copy()
     else:
         src_arr = np.asarray(img, dtype=np.float32)
-        work_arr = _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=max_side)
+        warped_arr = _bien_doi_tu_giac_song_tuyen(src_arr, quad, max_side=max_side, min_side=min_target_side)
+        warped_pil = Image.fromarray(warped_arr.astype(np.uint8), mode="RGB")
+
+    detected_skew = 0.0
+    if filter_mode != "original" and auto_deskew:
+        warped_pil, detected_skew = _can_thang_trang_scan(warped_pil)
+
+    if abs(float(fine_angle_deg)) >= 0.1:
+        warped_pil = warped_pil.rotate(
+            -float(fine_angle_deg),
+            resample=Image.Resampling.BICUBIC,
+            expand=True,
+            fillcolor=(255, 255, 255),
+        )
+
+    work_arr = np.asarray(warped_pil, dtype=np.float32).copy()
 
     if filter_mode != "original":
         denoise_strength = 0.35 if denoise_level == "strong" else (0.18 if denoise_level == "soft" else 0.26)
@@ -1210,17 +1237,9 @@ def _xu_ly_camera_scan_theo_index(
 
     res_img = Image.fromarray(np.clip(np.rint(work_arr), 0, 255).astype(np.uint8), mode="RGB")
 
-    detected_skew = 0.0
-    if filter_mode != "original" and auto_deskew:
-        res_img, detected_skew = _can_thang_trang_scan(res_img)
-
-    if abs(float(fine_angle_deg)) >= 0.1:
-        res_img = res_img.rotate(
-            -float(fine_angle_deg),
-            resample=Image.Resampling.BICUBIC,
-            expand=True,
-            fillcolor=(255, 255, 255),
-        )
+    if filter_mode != "original":
+        sharp_pct = 135 if denoise_level == "strong" else (85 if denoise_level == "soft" else 110)
+        res_img = res_img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=sharp_pct, threshold=3))
 
     norm_rot = int(rotation_deg) % 360
     if norm_rot != 0:
@@ -2082,7 +2101,7 @@ with tab_scan_co:
                             off_y = float(margin_mm) + (avail_h - draw_h) / 2.0
 
                             tmp_jpg = os.path.join(temp_dir, f"scan_co_page_{idx}_{int(time.time())}.jpg")
-                            scanned_img.save(tmp_jpg, format="JPEG", quality=jpeg_quality, optimize=True)
+                            scanned_img.save(tmp_jpg, format="JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
                             pdf.image(tmp_jpg, x=off_x, y=off_y, w=draw_w, h=draw_h)
                             try:
                                 if os.path.exists(tmp_jpg):
@@ -2269,11 +2288,14 @@ with tab_scan_co:
 
 
 # ==========================================
-# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (ĐỒNG BỘ GIẢI THUẬT INDEX_4.HTML)
+# TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (VIẾT LẠI ĐỒNG BỘ HOÀN TOÀN VỚI TAB 5 INDEX_5.HTML)
 # ==========================================
 with tab_cam_scan:
-    st.markdown("#### 📷 Camera Scan Tài Liệu Hoặc Ảnh Sang PDF (Giải Thuật Index)")
-    st.caption("Tự động nhận diện viền giấy A4, lọc nhiễu giữ biên, khử mờ đa tỷ lệ, xóa bóng đổ 2 tầng lưới nhưng vẫn giữ mộc đỏ tươi & mực ký sắc nét.")
+    st.markdown("#### 📷 Camera Scan Tài Liệu Hoặc Ảnh Sang PDF (Chuẩn Index 5)")
+    st.caption(
+        "Chụp trực tiếp từ camera hoặc nạp ảnh chứng từ. Hệ thống tự động nhận diện viền giấy A4, nâng chuẩn độ phân giải, "
+        "lọc nhiễu giữ biên, khử mờ đa tỷ lệ, xóa bóng đổ nền giấy 2 tầng lưới nhưng vẫn giữ nguyên mộc đỏ tươi & mực ký sắc nét."
+    )
 
     @st.fragment
     def vung_camera_scan_tai_lieu():
@@ -2287,131 +2309,17 @@ with tab_cam_scan:
             st.session_state["cam_scan_seen_hashes"] = set()
         if "cam_scan_widget_key" not in st.session_state:
             st.session_state["cam_scan_widget_key"] = 0
+        if "cam_scan_show_live_cam" not in st.session_state:
+            st.session_state["cam_scan_show_live_cam"] = False
 
-        # Hàng cấu hình 1 (đồng bộ đúng các lựa chọn trong Tab 5 của index_4.html)
-        c_cfg1, c_cfg2, c_cfg3 = st.columns([1.4, 1.3, 1.3])
-        cam_filter_label = c_cfg1.selectbox(
-            "Chế độ xử lý tài liệu:",
-            [
-                "Scan Chuẩn (Xóa bóng, giữ mộc đỏ & mực màu)",
-                "Tài Liệu Màu Tự Nhiên (Khử bóng nhẹ)",
-                "Trắng Đen Siêu Nét (Văn bản in)",
-                "Ảnh Gốc (Chỉ xoay & cắt khung)"
-            ],
-            index=0,
-            key="cam_scan_filter_mode"
-        )
-        cam_filter_map = {
-            "Scan Chuẩn (Xóa bóng, giữ mộc đỏ & mực màu)": "magic",
-            "Tài Liệu Màu Tự Nhiên (Khử bóng nhẹ)": "color-doc",
-            "Trắng Đen Siêu Nét (Văn bản in)": "bw",
-            "Ảnh Gốc (Chỉ xoay & cắt khung)": "original"
-        }
-        cam_filter_mode = cam_filter_map[cam_filter_label]
-
-        cam_denoise_label = c_cfg2.selectbox(
-            "Mức lọc nhiễu & khử mờ:",
-            [
-                "Cân bằng (Khử nhòe, giữ nét chữ ký mảnh)",
-                "Mạnh (Ảnh chụp thiếu sáng / bóng đậm)",
-                "Nhẹ (Ảnh chụp sẵn độ nét cao)"
-            ],
-            index=0,
-            key="cam_scan_denoise_level"
-        )
-        cam_denoise_map = {
-            "Cân bằng (Khử nhòe, giữ nét chữ ký mảnh)": "balanced",
-            "Mạnh (Ảnh chụp thiếu sáng / bóng đậm)": "strong",
-            "Nhẹ (Ảnh chụp sẵn độ nét cao)": "soft"
-        }
-        cam_denoise_level = cam_denoise_map[cam_denoise_label]
-
-        cam_crop_label = c_cfg3.selectbox(
-            "Tự động nhận diện khung giấy:",
-            [
-                "Tự động cắt viền giấy A4",
-                "Cắt sát vùng chữ & con dấu",
-                "Giữ nguyên toàn khung ảnh"
-            ],
-            index=0,
-            key="cam_scan_crop_mode"
-        )
-        cam_crop_map = {
-            "Tự động cắt viền giấy A4": "auto",
-            "Cắt sát vùng chữ & con dấu": "content",
-            "Giữ nguyên toàn khung ảnh": "full"
-        }
-        cam_crop_mode = cam_crop_map[cam_crop_label]
-
-        # Hàng cấu hình 2
-        c_cfg4, c_cfg5, c_cfg6 = st.columns([1.3, 1.3, 1.4])
-        cam_page_size_label = c_cfg4.selectbox(
-            "Khổ giấy trang PDF:",
-            [
-                "A4 Tự động (Dọc / Ngang theo trang)",
-                "A4 Dọc (Portrait)",
-                "A4 Ngang (Landscape)",
-                "Khớp đúng tỷ lệ trang ảnh"
-            ],
-            index=0,
-            key="cam_scan_page_size"
-        )
-        cam_page_size_map = {
-            "A4 Tự động (Dọc / Ngang theo trang)": "a4-auto",
-            "A4 Dọc (Portrait)": "a4-portrait",
-            "A4 Ngang (Landscape)": "a4-landscape",
-            "Khớp đúng tỷ lệ trang ảnh": "fit-image"
-        }
-        cam_page_size = cam_page_size_map[cam_page_size_label]
-
-        cam_quality_label = c_cfg5.selectbox(
-            "Độ phân giải xuất PDF:",
-            [
-                "Siêu nét 300 DPI (In ấn & lưu trữ)",
-                "Tiêu chuẩn 200 DPI (Cân bằng)",
-                "Nén nhẹ (Gửi Zalo / Email nhanh)"
-            ],
-            index=0,
-            key="cam_scan_quality"
-        )
-        if "300 DPI" in cam_quality_label:
-            max_side_cam, jpeg_q_cam = 2500, 92
-        elif "200 DPI" in cam_quality_label:
-            max_side_cam, jpeg_q_cam = 1850, 82
-        else:
-            max_side_cam, jpeg_q_cam = 1400, 72
-
-        default_cam_pdf = f"Camera_Scan_{datetime.date.today().strftime('%Y-%m-%d')}"
-        cam_pdf_name = c_cfg6.text_input("Tên file PDF xuất ra:", value=default_cam_pdf, key="cam_scan_filename")
-
-        # Tùy chọn tinh chỉnh bổ sung
-        c_sub1, c_sub2, c_sub3 = st.columns([1.4, 1.3, 1.3])
-        cam_auto_deskew = c_sub1.checkbox("Tự động cân thẳng góc nghiêng trang", value=True, key="cam_scan_deskew")
-        cam_fine_angle = c_sub2.number_input(
-            "Tinh chỉnh góc xoay (°):",
-            min_value=-15.0,
-            max_value=15.0,
-            value=0.0,
-            step=0.5,
-            help="Xoay thêm góc nhỏ (âm = ngược chiều kim đồng hồ, dương = cùng chiều kim đồng hồ)",
-            key="cam_scan_fine_angle"
-        )
-        cam_margin_mm = c_sub3.selectbox(
-            "Canh lề trang PDF:",
-            [0, 5, 10],
-            format_func=lambda x: "Tràn lề (0 mm - Như máy scan)" if x == 0 else f"Lề {x} mm",
-            index=0,
-            key="cam_scan_margin"
-        )
-
-        # Nguồn nạp ảnh: Chụp từ Camera HD / Thêm nhiều ảnh / Webcam
-        col_src1, col_src2 = st.columns(2)
+        # 1. THANH NẠP ẢNH / CAMERA (Ưu tiên Camera gốc độ phân giải cao như Tab 5 index_5.html)
+        col_src1, col_src2 = st.columns([1.45, 1.0])
         with col_src1:
             uploaded_cam_files = st.file_uploader(
-                "📸 Chụp Bằng Camera Máy / Thêm Nhiều Ảnh Từ Máy",
+                "📸 Chụp Bằng Camera Máy (HD) / Thêm Nhiều Ảnh Từ Máy",
                 type=["jpg", "jpeg", "png", "webp"],
                 accept_multiple_files=True,
-                help="Trên điện thoại bấm vào đây và chọn 'Chụp ảnh' để lấy ảnh độ phân giải cao nhất từ cảm biến camera, hoặc chọn nhiều ảnh có sẵn.",
+                help="Trên điện thoại bấm vào đây và chọn 'Chụp ảnh' để lấy độ phân giải gốc 12MP–48MP từ cảm biến camera, hoặc chọn nhiều ảnh cùng lúc.",
                 key=f"cam_upload_files_{st.session_state['cam_scan_widget_key']}"
             )
             if uploaded_cam_files:
@@ -2424,33 +2332,161 @@ with tab_cam_scan:
                         st.session_state["cam_scan_pages"].append({
                             "name": uf.name,
                             "bytes": ub,
-                            "rot": 0
+                            "rot": 0,
+                            "fine_angle": 0.0,
+                            "crop_mode_override": None
                         })
                         added_cnt += 1
                 if added_cnt > 0:
-                    st.toast(f"✅ Đã nạp thêm {added_cnt} trang ảnh tài liệu!")
+                    st.toast(f"✅ Đã nạp thêm {added_cnt} trang tài liệu!")
 
         with col_src2:
-            cam_photo = st.camera_input(
-                "🎥 Hoặc Quét Trực Tiếp Qua Webcam Trình Duyệt",
-                key=f"cam_input_live_{st.session_state['cam_scan_widget_key']}"
-            )
-            if cam_photo is not None:
-                raw_bytes = cam_photo.getvalue()
-                img_hash = hashlib.md5(raw_bytes).hexdigest()
-                if img_hash not in st.session_state["cam_scan_seen_hashes"]:
-                    st.session_state["cam_scan_seen_hashes"].add(img_hash)
-                    st.session_state["cam_scan_pages"].append({
-                        "name": f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
-                        "bytes": raw_bytes,
-                        "rot": 0
-                    })
-                    st.toast(f"✅ Đã chụp & thêm Trang {len(st.session_state['cam_scan_pages'])}!")
+            st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+            toggle_lbl = "❌ Tắt Camera Quét Trực Tiếp" if st.session_state["cam_scan_show_live_cam"] else "🎥 Mở Camera Quét Trực Tiếp (Webcam)"
+            if st.button(toggle_lbl, use_container_width=True, key="btn_toggle_cam_live_widget"):
+                st.session_state["cam_scan_show_live_cam"] = not st.session_state["cam_scan_show_live_cam"]
+                st.rerun()
 
+            if st.session_state["cam_scan_show_live_cam"]:
+                cam_photo = st.camera_input(
+                    "Canh tài liệu thẳng trong khung & bấm chụp:",
+                    key=f"cam_input_live_{st.session_state['cam_scan_widget_key']}"
+                )
+                if cam_photo is not None:
+                    raw_bytes = cam_photo.getvalue()
+                    img_hash = hashlib.md5(raw_bytes).hexdigest()
+                    if img_hash not in st.session_state["cam_scan_seen_hashes"]:
+                        st.session_state["cam_scan_seen_hashes"].add(img_hash)
+                        st.session_state["cam_scan_pages"].append({
+                            "name": f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
+                            "bytes": raw_bytes,
+                            "rot": 0,
+                            "fine_angle": 0.0,
+                            "crop_mode_override": None
+                        })
+                        st.toast(f"✅ Đã chụp & thêm Trang {len(st.session_state['cam_scan_pages'])}!")
+
+        # 2. CẤU HÌNH LỌC NHIỄU, KHỬ MỜ, XÓA BÓNG & XUẤT PDF (Đồng bộ 6 mục từ Tab 5 index_5.html)
+        with st.container(border=True):
+            st.markdown("**🪄 Cấu Hình Lọc Nhiễu, Khử Mờ, Xóa Bóng & Xuất PDF**")
+            c_cfg1, c_cfg2, c_cfg3 = st.columns([1.4, 1.3, 1.3])
+            cam_filter_label = c_cfg1.selectbox(
+                "Chế độ xử lý tài liệu:",
+                [
+                    "Scan Chuẩn (Xóa bóng, giữ mộc đỏ & mực màu)",
+                    "Tài Liệu Màu Tự Nhiên (Khử bóng nhẹ)",
+                    "Trắng Đen Siêu Nét (Văn bản in)",
+                    "Ảnh Gốc (Chỉ xoay & cắt khung)"
+                ],
+                index=0,
+                key="cam_scan_filter_mode"
+            )
+            cam_filter_map = {
+                "Scan Chuẩn (Xóa bóng, giữ mộc đỏ & mực màu)": "magic",
+                "Tài Liệu Màu Tự Nhiên (Khử bóng nhẹ)": "color-doc",
+                "Trắng Đen Siêu Nét (Văn bản in)": "bw",
+                "Ảnh Gốc (Chỉ xoay & cắt khung)": "original"
+            }
+            cam_filter_mode = cam_filter_map[cam_filter_label]
+
+            cam_denoise_label = c_cfg2.selectbox(
+                "Mức lọc nhiễu & khử mờ:",
+                [
+                    "Cân bằng (Khử nhòe, giữ nét chữ ký mảnh)",
+                    "Mạnh (Ảnh chụp thiếu sáng / bóng đậm)",
+                    "Nhẹ (Ảnh chụp sẵn độ nét cao)"
+                ],
+                index=0,
+                key="cam_scan_denoise_level"
+            )
+            cam_denoise_map = {
+                "Cân bằng (Khử nhòe, giữ nét chữ ký mảnh)": "balanced",
+                "Mạnh (Ảnh chụp thiếu sáng / bóng đậm)": "strong",
+                "Nhẹ (Ảnh chụp sẵn độ nét cao)": "soft"
+            }
+            cam_denoise_level = cam_denoise_map[cam_denoise_label]
+
+            cam_crop_label = c_cfg3.selectbox(
+                "Tự động nhận diện khung giấy:",
+                [
+                    "Tự động cắt viền giấy A4",
+                    "Cắt sát vùng chữ & con dấu",
+                    "Giữ nguyên toàn khung ảnh"
+                ],
+                index=0,
+                key="cam_scan_crop_mode"
+            )
+            cam_crop_map = {
+                "Tự động cắt viền giấy A4": "auto",
+                "Cắt sát vùng chữ & con dấu": "content",
+                "Giữ nguyên toàn khung ảnh": "full"
+            }
+            cam_crop_mode = cam_crop_map[cam_crop_label]
+
+            c_cfg4, c_cfg5, c_cfg6 = st.columns([1.3, 1.3, 1.4])
+            cam_page_size_label = c_cfg4.selectbox(
+                "Khổ giấy trang PDF:",
+                [
+                    "A4 Tự động (Dọc / Ngang theo trang)",
+                    "A4 Dọc (Portrait)",
+                    "A4 Ngang (Landscape)",
+                    "Khớp đúng tỷ lệ trang ảnh"
+                ],
+                index=0,
+                key="cam_scan_page_size"
+            )
+            cam_page_size_map = {
+                "A4 Tự động (Dọc / Ngang theo trang)": "a4-auto",
+                "A4 Dọc (Portrait)": "a4-portrait",
+                "A4 Ngang (Landscape)": "a4-landscape",
+                "Khớp đúng tỷ lệ trang ảnh": "fit-image"
+            }
+            cam_page_size = cam_page_size_map[cam_page_size_label]
+
+            cam_quality_label = c_cfg5.selectbox(
+                "Độ phân giải xuất PDF:",
+                [
+                    "Siêu nét 300 DPI (In ấn & lưu trữ)",
+                    "Tiêu chuẩn 200 DPI (Cân bằng)",
+                    "Nén nhẹ (Gửi Zalo / Email nhanh)"
+                ],
+                index=0,
+                key="cam_scan_quality"
+            )
+            if "300 DPI" in cam_quality_label:
+                max_side_cam, jpeg_q_cam = 2500, 95
+            elif "200 DPI" in cam_quality_label:
+                max_side_cam, jpeg_q_cam = 1900, 88
+            else:
+                max_side_cam, jpeg_q_cam = 1450, 78
+
+            default_cam_pdf = f"Camera_Scan_{datetime.date.today().strftime('%Y-%m-%d')}"
+            cam_pdf_name = c_cfg6.text_input("Tên file PDF xuất ra:", value=default_cam_pdf, key="cam_scan_filename")
+
+            c_sub1, c_sub2, c_sub3 = st.columns([1.4, 1.3, 1.3])
+            cam_auto_deskew = c_sub1.checkbox("Tự động cân thẳng góc nghiêng trang", value=True, key="cam_scan_deskew")
+            cam_fine_angle = c_sub2.number_input(
+                "Tinh chỉnh góc xoay (°):",
+                min_value=-15.0,
+                max_value=15.0,
+                value=0.0,
+                step=0.5,
+                help="Xoay thêm góc nhỏ (âm = ngược chiều kim đồng hồ, dương = cùng chiều kim đồng hồ)",
+                key="cam_scan_fine_angle"
+            )
+            cam_margin_mm = c_sub3.selectbox(
+                "Canh lề trang PDF:",
+                [0, 5, 10],
+                format_func=lambda x: "Tràn lề (0 mm - Như máy scan)" if x == 0 else f"Lề {x} mm",
+                index=0,
+                key="cam_scan_margin"
+            )
+
+        # 3. QUẢN LÝ DANH SÁCH TRANG TRONG FILE PDF
         pages = st.session_state["cam_scan_pages"]
         if pages:
             st.divider()
-            c_bar1, c_bar2, c_bar3, c_bar4 = st.columns([1.2, 1.2, 1.2, 2.4])
+            c_bar1, c_bar2, c_bar3, c_bar4 = st.columns([1.15, 1.15, 1.15, 2.55])
             if c_bar1.button("↺ Xoay tất cả -90°", use_container_width=True, key="cam_rot_all_l"):
                 for p in pages:
                     p["rot"] = (p["rot"] - 90) % 360
@@ -2480,20 +2516,37 @@ with tab_cam_scan:
                     p_idx = row_start + offset
                     with g_cols[offset]:
                         with st.container(border=True):
-                            thumb = ImageOps.exif_transpose(Image.open(io.BytesIO(item["bytes"]))).convert("RGB")
-                            orig_res_txt = f"{thumb.size[0]}×{thumb.size[1]}"
-                            st.caption(f"Trang {p_idx + 1} • {orig_res_txt} • Xoay: {item['rot']}°")
-                            if item["rot"] != 0:
-                                thumb = thumb.rotate(-item["rot"], expand=True)
-                            thumb.thumbnail((420, 560))
-                            st.image(thumb, use_container_width=True)
+                            pil_raw_item = ImageOps.exif_transpose(Image.open(io.BytesIO(item["bytes"]))).convert("RGB")
+                            orig_w_i, orig_h_i = pil_raw_item.size
+                            low_res_tag = " ⚠️" if max(orig_w_i, orig_h_i) < 1000 else ""
+                            st.caption(f"Trang {p_idx + 1} • {orig_w_i}×{orig_h_i}{low_res_tag} • Xoay: {item['rot']}°")
 
-                            b_l, b_r, b_up, b_dn, b_del = st.columns(5)
+                            # Tạo bản xem trước đã xử lý scan sắc nét (max_side=1100 để mượt & rõ nét)
+                            eff_crop = item.get("crop_mode_override") or cam_crop_mode
+                            prev_clean, _ = _xu_ly_camera_scan_theo_index(
+                                pil_raw_item,
+                                rotation_deg=item["rot"],
+                                filter_mode=cam_filter_mode,
+                                denoise_level=cam_denoise_level,
+                                crop_mode=eff_crop,
+                                auto_deskew=cam_auto_deskew,
+                                fine_angle_deg=cam_fine_angle,
+                                max_side=1100
+                            )
+                            st.image(prev_clean, use_container_width=True)
+
+                            b_l, b_r, b_crop, b_up, b_dn, b_del = st.columns(6)
                             if b_l.button("↺", help="Xoay trái 90°", key=f"cam_rl_{p_idx}", use_container_width=True):
                                 item["rot"] = (item["rot"] - 90) % 360
                                 st.rerun()
                             if b_r.button("↻", help="Xoay phải 90°", key=f"cam_rr_{p_idx}", use_container_width=True):
                                 item["rot"] = (item["rot"] + 90) % 360
+                                st.rerun()
+                            if b_crop.button("✂️", help="Đổi chế độ cắt khung riêng cho trang này (A4 / Sát chữ / Toàn ảnh)", key=f"cam_cr_{p_idx}", use_container_width=True):
+                                order_modes = ["auto", "content", "full"]
+                                cur_m = item.get("crop_mode_override") or cam_crop_mode
+                                next_m = order_modes[(order_modes.index(cur_m) + 1) % len(order_modes)]
+                                item["crop_mode_override"] = next_m
                                 st.rerun()
                             if b_up.button("⬆️", help="Đưa trang lên trước", disabled=(p_idx == 0), key=f"cam_up_{p_idx}", use_container_width=True):
                                 page_action = ("up", p_idx)
@@ -2515,7 +2568,7 @@ with tab_cam_scan:
                 st.rerun()
 
             if st.button("📄 XUẤT FILE PDF TỪ CAMERA SCAN", type="primary", use_container_width=True):
-                with st.spinner("⏳ Đang quét khung A4, lọc nhiễu giữ biên, khử bóng đổ & đóng gói PDF..."):
+                with st.spinner("⏳ Đang quét khung A4, nâng nét, lọc nhiễu giữ biên, khử bóng đổ & đóng gói PDF..."):
                     try:
                         pdf = FPDF(unit="mm")
                         pdf.set_auto_page_break(auto=False)
@@ -2524,12 +2577,13 @@ with tab_cam_scan:
 
                         for idx, item in enumerate(pages):
                             pil_src = ImageOps.exif_transpose(Image.open(io.BytesIO(item["bytes"]))).convert("RGB")
+                            eff_crop = item.get("crop_mode_override") or cam_crop_mode
                             clean_page, skew_fixed = _xu_ly_camera_scan_theo_index(
                                 pil_src,
                                 rotation_deg=item["rot"],
                                 filter_mode=cam_filter_mode,
                                 denoise_level=cam_denoise_level,
-                                crop_mode=cam_crop_mode,
+                                crop_mode=eff_crop,
                                 auto_deskew=cam_auto_deskew,
                                 fine_angle_deg=cam_fine_angle,
                                 max_side=max_side_cam
@@ -2566,7 +2620,8 @@ with tab_cam_scan:
                             off_y = float(cam_margin_mm) + (avail_h - draw_h) / 2.0
 
                             tmp_path = os.path.join(temp_dir, f"cam_scan_out_{idx}_{int(time.time())}.jpg")
-                            clean_page.save(tmp_path, format="JPEG", quality=jpeg_q_cam, optimize=True)
+                            # subsampling=0 (4:4:4) giữ nguyên độ phân giải màu mộc đỏ & chữ xanh, không bị nhòe
+                            clean_page.save(tmp_path, format="JPEG", quality=jpeg_q_cam, subsampling=0, optimize=True)
                             pdf.image(tmp_path, x=off_x, y=off_y, w=draw_w, h=draw_h)
                             try:
                                 if os.path.exists(tmp_path):
@@ -2600,7 +2655,7 @@ with tab_cam_scan:
             )
 
             if st.session_state.get("cam_preview_pairs"):
-                with st.expander("👁️ So sánh kết quả: Ảnh Gốc vs Bản Scan (Giải thuật Index)", expanded=True):
+                with st.expander("👁️ So sánh kết quả 300 DPI: Ảnh Gốc vs Bản Scan Sắc Nét", expanded=True):
                     pairs = st.session_state["cam_preview_pairs"]
                     for i_p, pair in enumerate(pairs, start=1):
                         skew_note = f" • Đã cân thẳng góc nghiêng: {pair['skew']}°" if abs(pair["skew"]) > 0 else ""
@@ -2610,7 +2665,7 @@ with tab_cam_scan:
                             st.caption("Ảnh gốc ban đầu")
                             st.image(pair["orig"], use_container_width=True)
                         with c_after:
-                            st.caption("Bản Scan hoàn chỉnh (Xóa bóng, mộc đỏ tươi)")
+                            st.caption("Bản Scan 300 DPI (Xóa bóng, mộc đỏ tươi, nét sắc)")
                             st.image(pair["clean"], use_container_width=True)
 
     vung_camera_scan_tai_lieu()
