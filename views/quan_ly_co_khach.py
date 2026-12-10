@@ -2433,7 +2433,438 @@ with tab_scan_co:
 
     vung_scan_anh_tao_pdf()
 
+@st.cache_resource
+def _get_baotin_multicam_component():
+    import os
+    import tempfile
+    import streamlit.components.v1 as components
 
+    comp_dir = os.path.join(tempfile.gettempdir(), "baotin_multicam_comp_v3")
+    os.makedirs(comp_dir, exist_ok=True)
+    index_path = os.path.join(comp_dir, "index.html")
+
+    html_code = """<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: transparent;
+    overflow: hidden;
+  }
+  .launch-btn {
+    width: 100%;
+    height: 54px;
+    border: none;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #0b5394 0%, #1976d2 100%);
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 700;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    box-shadow: 0 3px 10px rgba(11, 83, 148, 0.28);
+    -webkit-tap-highlight-color: transparent;
+  }
+  .launch-btn:active {
+    transform: scale(0.985);
+    opacity: 0.92;
+  }
+  #camBox {
+    display: none;
+    width: 100%;
+    height: 76vh;
+    min-height: 520px;
+    max-height: 760px;
+    background: #000;
+    border-radius: 12px;
+    overflow: hidden;
+    flex-direction: column;
+    justify-content: space-between;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .cam-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    background: rgba(0, 0, 0, 0.82);
+    color: #fff;
+  }
+  .cam-btn-sm {
+    background: rgba(255, 255, 255, 0.18);
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 11px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .cam-view {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    overflow: hidden;
+  }
+  #videoEl {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  #flashFx {
+    position: absolute;
+    inset: 0;
+    background: #fff;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease;
+  }
+  .guide-frame {
+    position: absolute;
+    inset: 6% 5%;
+    border: 2px dashed rgba(255, 255, 255, 0.45);
+    border-radius: 10px;
+    pointer-events: none;
+  }
+  #fallbackBox {
+    display: none;
+    position: absolute;
+    inset: 0;
+    background: #111;
+    color: #fff;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    text-align: center;
+    gap: 12px;
+  }
+  .cam-bottom {
+    background: rgba(0, 0, 0, 0.9);
+    padding: 10px 12px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  #thumbStrip {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    min-height: 58px;
+    align-items: center;
+  }
+  .thumb-item {
+    position: relative;
+    flex: 0 0 auto;
+    width: 46px;
+    height: 58px;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1.5px solid #4fc3f7;
+  }
+  .thumb-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .thumb-num {
+    position: absolute;
+    bottom: 1px;
+    left: 2px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #fff;
+    font-size: 10px;
+    padding: 0 4px;
+    border-radius: 4px;
+  }
+  .thumb-del {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    background: #d32f2f;
+    color: #fff;
+    border: none;
+    border-radius: 50%;
+    width: 16px;
+    height: 16px;
+    font-size: 11px;
+    line-height: 14px;
+    cursor: pointer;
+  }
+  .action-row {
+    display: flex;
+    gap: 10px;
+  }
+  #snapBtn {
+    flex: 1.25;
+    height: 52px;
+    border: none;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #0288d1, #26c6da);
+    color: #fff;
+    font-size: 16px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  #doneBtn {
+    flex: 1;
+    height: 52px;
+    border: none;
+    border-radius: 12px;
+    background: #2e7d32;
+    color: #fff;
+    font-size: 15px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+  <button type="button" id="launchBtn" class="launch-btn">
+    📷 MỞ CAMERA CHỤP LIÊN TỤC (NHIỀU TRANG)
+  </button>
+
+  <div id="camBox">
+    <div class="cam-top">
+      <button type="button" id="cancelBtn" class="cam-btn-sm">✖️ Hủy</button>
+      <div id="counterEl" style="font-size:15px; font-weight:700; color:#4fc3f7;">📄 Đã chụp: 0 trang</div>
+      <div style="display:flex; gap:6px;">
+        <button type="button" id="torchBtn" class="cam-btn-sm" style="display:none;">🔦</button>
+        <button type="button" id="flipBtn" class="cam-btn-sm">🔄</button>
+      </div>
+    </div>
+
+    <div class="cam-view">
+      <video id="videoEl" autoplay playsinline muted></video>
+      <div id="flashFx"></div>
+      <div class="guide-frame"></div>
+      <div id="fallbackBox">
+        <div style="font-size:15px; font-weight:600;">Trình duyệt chưa cấp quyền camera trực tiếp.</div>
+        <label style="background:#1976d2; color:#fff; padding:11px 18px; border-radius:10px; font-weight:700; cursor:pointer;">
+          📸 Chụp / Chọn ảnh từ máy
+          <input id="fallbackInput" type="file" accept="image/*" multiple style="display:none;" />
+        </label>
+      </div>
+    </div>
+
+    <div class="cam-bottom">
+      <div id="thumbStrip">
+        <span style="color:#aaa; font-size:13px;">Canh thẳng tài liệu vào khung và bấm chụp từng tờ...</span>
+      </div>
+      <div class="action-row">
+        <button type="button" id="snapBtn">📸 CHỤP TRANG</button>
+        <button type="button" id="doneBtn">✅ XONG & TẮT CAMERA</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function() {
+  function sendMsg(type, extra) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, extra || {}), "*");
+  }
+  function setHeight(h) {
+    sendMsg("streamlit:setFrameHeight", { height: h });
+  }
+  function setValue(val) {
+    sendMsg("streamlit:setComponentValue", { value: val, dataType: "json" });
+  }
+
+  window.addEventListener("message", function(event) {
+    if (event.data && event.data.type === "streamlit:render") {
+      if (camBox.style.display === "none") {
+        setHeight(62);
+      }
+    }
+  });
+
+  sendMsg("streamlit:componentReady", { apiVersion: 1 });
+  setHeight(62);
+
+  const launchBtn = document.getElementById("launchBtn");
+  const camBox = document.getElementById("camBox");
+  const videoEl = document.getElementById("videoEl");
+  const flashFx = document.getElementById("flashFx");
+  const counterEl = document.getElementById("counterEl");
+  const thumbStrip = document.getElementById("thumbStrip");
+  const snapBtn = document.getElementById("snapBtn");
+  const doneBtn = document.getElementById("doneBtn");
+  const cancelBtn = document.getElementById("cancelBtn");
+  const torchBtn = document.getElementById("torchBtn");
+  const flipBtn = document.getElementById("flipBtn");
+  const fallbackBox = document.getElementById("fallbackBox");
+  const fallbackInput = document.getElementById("fallbackInput");
+
+  let stream = null;
+  let torchOn = false;
+  let useFront = false;
+  let capturedImages = []; // mảng chuỗi base64 JPEG
+
+  function stopStream() {
+    if (stream) {
+      stream.getTracks().forEach(function(t) { t.stop(); });
+      stream = null;
+    }
+  }
+
+  function renderThumbs() {
+    counterEl.textContent = "📄 Đã chụp: " + capturedImages.length + " trang";
+    doneBtn.textContent = capturedImages.length > 0
+      ? "✅ XONG (" + capturedImages.length + " trang)"
+      : "✅ TẮT CAMERA";
+
+    if (capturedImages.length === 0) {
+      thumbStrip.innerHTML = '<span style="color:#aaa; font-size:13px;">Canh thẳng tài liệu vào khung và bấm chụp từng tờ...</span>';
+      return;
+    }
+    thumbStrip.innerHTML = "";
+    capturedImages.forEach(function(dataUrl, idx) {
+      const div = document.createElement("div");
+      div.className = "thumb-item";
+      div.innerHTML = '<img src="' + dataUrl + '" /><span class="thumb-num">' + (idx + 1) + '</span><button type="button" class="thumb-del">×</button>';
+      div.querySelector("button").addEventListener("click", function() {
+        capturedImages.splice(idx, 1);
+        renderThumbs();
+      });
+      thumbStrip.appendChild(div);
+    });
+    thumbStrip.scrollLeft = thumbStrip.scrollWidth;
+  }
+
+  async function startCamera() {
+    stopStream();
+    torchOn = false;
+    fallbackBox.style.display = "none";
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: useFront ? "user" : { ideal: "environment" },
+          width: { ideal: 2560 },
+          height: { ideal: 1920 }
+        }
+      });
+      videoEl.srcObject = stream;
+      await videoEl.play();
+
+      const track = stream.getVideoTracks()[0];
+      if (track && track.getCapabilities) {
+        const caps = track.getCapabilities();
+        torchBtn.style.display = (caps && caps.torch) ? "inline-block" : "none";
+      }
+    } catch (e) {
+      fallbackBox.style.display = "flex";
+    }
+  }
+
+  function closeCamera(sendData) {
+    stopStream();
+    const listToSend = sendData ? capturedImages.slice() : [];
+    capturedImages = [];
+    renderThumbs();
+    camBox.style.display = "none";
+    launchBtn.style.display = "flex";
+    setHeight(62);
+
+    if (listToSend.length > 0) {
+      setValue({
+        batch_id: Date.now(),
+        images: listToSend
+      });
+    }
+  }
+
+  launchBtn.addEventListener("click", async function() {
+    capturedImages = [];
+    renderThumbs();
+    launchBtn.style.display = "none";
+    camBox.style.display = "flex";
+    const targetH = Math.min(760, Math.max(540, Math.round(window.screen.height * 0.74)));
+    camBox.style.height = targetH + "px";
+    setHeight(targetH + 8);
+    await startCamera();
+  });
+
+  torchBtn.addEventListener("click", async function() {
+    if (!stream) return;
+    const track = stream.getVideoTracks()[0];
+    if (!track) return;
+    try {
+      torchOn = !torchOn;
+      await track.applyConstraints({ advanced: [{ torch: torchOn }] });
+      torchBtn.style.background = torchOn ? "#fbc02d" : "rgba(255,255,255,0.18)";
+      torchBtn.style.color = torchOn ? "#000" : "#fff";
+    } catch (e) {}
+  });
+
+  flipBtn.addEventListener("click", function() {
+    useFront = !useFront;
+    startCamera();
+  });
+
+  snapBtn.addEventListener("click", function() {
+    if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+    flashFx.style.opacity = "0.75";
+    setTimeout(function() { flashFx.style.opacity = "0"; }, 130);
+    if (navigator.vibrate) navigator.vibrate(35);
+
+    const maxDim = 2200;
+    let cw = videoEl.videoWidth;
+    let ch = videoEl.videoHeight;
+    if (Math.max(cw, ch) > maxDim) {
+      const ratio = maxDim / Math.max(cw, ch);
+      cw = Math.round(cw * ratio);
+      ch = Math.round(ch * ratio);
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(videoEl, 0, 0, cw, ch);
+
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.90);
+    capturedImages.push(dataUrl);
+    renderThumbs();
+  });
+
+  fallbackInput.addEventListener("change", function(e) {
+    const files = Array.from(e.target.files || []);
+    files.forEach(function(file) {
+      const reader = new FileReader();
+      reader.onload = function(ev) {
+        if (ev.target && ev.target.result) {
+          capturedImages.push(ev.target.result);
+          renderThumbs();
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  });
+
+  doneBtn.addEventListener("click", function() { closeCamera(true); });
+  cancelBtn.addEventListener("click", function() { closeCamera(false); });
+})();
+</script>
+</body>
+</html>
+"""
+
+    with open(index_path, "w", encoding="utf-8") as f:
+        f.write(html_code)
+
+    return components.declare_component("baotin_multicam_comp_v3", path=comp_dir)
 # ==========================================
 # TAB 3: CAMERA SCAN TÀI LIỆU / ẢNH -> PDF (CHỤP LIÊN TỤC NHIỀU TRANG, CHỈ QUAY LẠI KHI TẮT CAMERA)
 # ==========================================
@@ -2461,401 +2892,44 @@ with tab_cam_scan:
         if "cam_scan_show_live_cam" not in st.session_state:
             st.session_state["cam_scan_show_live_cam"] = False
 
-        # 1. BỘ NHẬN BATCH ẢNH TỪ CAMERA CHỤP LIÊN TỤC (ẨN UI)
-        cam_batch_files = st.file_uploader(
-            "__HIDDEN_CAM_BATCH_RECEIVER__",
-            type=["jpg", "jpeg", "png", "webp"],
-            accept_multiple_files=True,
-            key=f"native_cam_batch_{st.session_state['cam_shot_key']}"
+        # 1. CAMERA CHỤP LIÊN TỤC NHIỀU TRANG (NHẬN TRỰC TIẾP QUA STREAMLIT COMPONENT)
+        if "cam_last_batch_id" not in st.session_state:
+            st.session_state["cam_last_batch_id"] = None
+
+        multi_cam_widget = _get_baotin_multicam_component()
+        cam_batch_payload = multi_cam_widget(
+            key=f"baotin_multicam_widget_{st.session_state['cam_shot_key']}",
+            default=None
         )
 
-        # NÚT MỞ CAMERA CHỤP LIÊN TỤC TOÀN MÀN HÌNH (TƯƠNG THÍCH IPHONE SAFARI & ANDROID)
-        components.html(
-            f"""
-            <!-- batch_run_{st.session_state['cam_shot_key']} -->
-            <style>
-              * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-              body {{
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                background: transparent;
-                padding: 2px 0;
-              }}
-              .multi-cam-launch-btn {{
-                width: 100%;
-                height: 52px;
-                border: none;
-                border-radius: 10px;
-                background: linear-gradient(135deg, #0b5394 0%, #1976d2 100%);
-                color: #ffffff;
-                font-size: 16px;
-                font-weight: 700;
-                cursor: pointer;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                gap: 8px;
-                box-shadow: 0 3px 10px rgba(11, 83, 148, 0.28);
-                -webkit-tap-highlight-color: transparent;
-              }}
-              .multi-cam-launch-btn:active {{
-                transform: scale(0.985);
-                opacity: 0.92;
-              }}
-            </style>
-
-            <button type="button" id="btnLaunchMultiCam" class="multi-cam-launch-btn">
-              📷 MỞ CAMERA CHỤP LIÊN TỤC (NHIỀU TRANG)
-            </button>
-
-            <script>
-            (function() {{
-              const pDoc = window.parent.document;
-
-              function findAndStyleReceiverUploader() {{
-                let matched = pDoc.querySelector('div[data-baotin-cam-receiver="1"]');
-                if (!matched) {{
-                  const uploaders = pDoc.querySelectorAll('div[data-testid="stFileUploader"]');
-                  for (let i = 0; i < uploaders.length; i++) {{
-                    const up = uploaders[i];
-                    const txt = up.textContent || "";
-                    if (txt.includes("__HIDDEN_CAM_BATCH_RECEIVER__")) {{
-                      matched = up;
-                      matched.setAttribute("data-baotin-cam-receiver", "1");
-                      break;
-                    }}
-                  }}
-                }}
-                if (matched) {{
-                  matched.style.position = "fixed";
-                  matched.style.right = "2px";
-                  matched.style.bottom = "2px";
-                  matched.style.width = "4px";
-                  matched.style.height = "4px";
-                  matched.style.opacity = "0.01";
-                  matched.style.overflow = "hidden";
-                  matched.style.zIndex = "1";
-                }}
-                return matched;
-              }}
-
-              findAndStyleReceiverUploader();
-              if (!window.parent.__baotinHideCamReceiverObs) {{
-                window.parent.__baotinHideCamReceiverObs = new MutationObserver(findAndStyleReceiverUploader);
-                window.parent.__baotinHideCamReceiverObs.observe(pDoc.body, {{ childList: true, subtree: true }});
-              }}
-
-              function dispatchFilesToStreamlit(filesArray) {{
-                if (!filesArray || filesArray.length === 0) return false;
-                const up = findAndStyleReceiverUploader();
-                if (!up) return false;
-
-                const dropzone = up.querySelector('section[data-testid="stFileUploaderDropzone"]');
-                const targetInput = up.querySelector('input[type="file"]');
-
-                // Ưu tiên gửi sự kiện drop vào react-dropzone (hoạt động ổn định trên iPhone Safari)
-                if (dropzone) {{
-                  try {{
-                    const dropEvt = new Event("drop", {{ bubbles: true, cancelable: true }});
-                    Object.defineProperty(dropEvt, "dataTransfer", {{
-                      value: {{
-                        files: filesArray,
-                        items: filesArray.map(function(f) {{
-                          return {{
-                            kind: "file",
-                            type: f.type || "image/jpeg",
-                            getAsFile: function() {{ return f; }}
-                          }};
-                        }}),
-                        types: ["Files"]
-                      }}
-                    }});
-                    dropzone.dispatchEvent(dropEvt);
-                    return true;
-                  }} catch (e) {{}}
-                }}
-
-                // Dự phòng cho trình duyệt máy tính
-                if (targetInput) {{
-                  try {{
-                    const dt = new DataTransfer();
-                    filesArray.forEach(function(f) {{
-                      dt.items.add(f);
-                    }});
-                    targetInput.files = dt.files;
-                    targetInput.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                    targetInput.dispatchEvent(new Event("change", {{ bubbles: true }}));
-                    return true;
-                  }} catch (e2) {{}}
-                }}
-                return false;
-              }}
-
-              async function openContinuousCamera() {{
-                const oldOverlay = pDoc.getElementById("baotinMultiCamOverlay");
-                if (oldOverlay) oldOverlay.remove();
-
-                findAndStyleReceiverUploader();
-
-                let stream = null;
-                let torchOn = false;
-                let useFront = false;
-                const capturedList = [];
-
-                const overlay = pDoc.createElement("div");
-                overlay.id = "baotinMultiCamOverlay";
-                overlay.style.cssText = [
-                  "position: fixed",
-                  "inset: 0",
-                  "z-index: 999999",
-                  "background: #000000",
-                  "display: flex",
-                  "flex-direction: column",
-                  "justify-content: space-between",
-                  "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-                  "user-select: none",
-                  "-webkit-user-select: none"
-                ].join(";");
-
-                overlay.innerHTML = `
-                  <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:rgba(0,0,0,0.78); color:#fff; z-index:2;">
-                    <button id="btCamCancelBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 12px; font-size:14px; font-weight:600; cursor:pointer;">
-                      ✖️ Tắt Camera
-                    </button>
-                    <div id="btCamCounter" style="font-size:15px; font-weight:700; color:#4fc3f7;">
-                      📄 Đã chụp: 0 trang
-                    </div>
-                    <div style="display:flex; gap:8px;">
-                      <button id="btCamTorchBtn" type="button" style="display:none; background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">
-                        🔦
-                      </button>
-                      <button id="btCamFlipBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">
-                        🔄
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style="position:relative; flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#000;">
-                    <video id="btCamVideo" autoplay playsinline muted style="width:100%; height:100%; object-fit:contain;"></video>
-                    <div id="btCamFlashFx" style="position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; transition:opacity 0.14s ease;"></div>
-                    <div style="position:absolute; inset:6% 5%; border:2px dashed rgba(255,255,255,0.45); border-radius:10px; pointer-events:none;"></div>
-                    <div id="btCamFallbackBox" style="display:none; position:absolute; inset:0; background:#111; color:#fff; flex-direction:column; align-items:center; justify-content:center; padding:24px; text-align:center; gap:14px;">
-                      <div style="font-size:16px; font-weight:600;">Trình duyệt chưa cấp quyền mở camera trực tiếp.</div>
-                      <label style="background:#1976d2; color:#fff; padding:12px 20px; border-radius:10px; font-weight:700; cursor:pointer;">
-                        📸 Chụp / Chọn ảnh từ máy
-                        <input id="btCamFallbackInput" type="file" accept="image/*" multiple style="display:none;" />
-                      </label>
-                    </div>
-                  </div>
-
-                  <div style="background:rgba(0,0,0,0.88); padding:10px 12px 18px 12px; display:flex; flex-direction:column; gap:10px; z-index:2;">
-                    <div id="btCamThumbStrip" style="display:flex; gap:8px; overflow-x:auto; min-height:58px; align-items:center; padding-bottom:2px;">
-                      <span style="color:#aaa; font-size:13px;">Canh thẳng trang tài liệu vào khung và bấm chụp từng tờ...</span>
-                    </div>
-
-                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-                      <button id="btCamSnapBtn" type="button" style="flex:1.25; height:54px; border:none; border-radius:12px; background:linear-gradient(135deg, #0288d1, #26c6da); color:#fff; font-size:16px; font-weight:800; cursor:pointer; box-shadow:0 3px 12px rgba(2,136,209,0.45);">
-                        📸 CHỤP TRANG
-                      </button>
-                      <button id="btCamDoneBtn" type="button" style="flex:1; height:54px; border:none; border-radius:12px; background:#2e7d32; color:#fff; font-size:15px; font-weight:800; cursor:pointer;">
-                        ✅ XONG & TẮT CAMERA
-                      </button>
-                    </div>
-                  </div>
-                `;
-
-                pDoc.body.appendChild(overlay);
-
-                const videoEl = overlay.querySelector("#btCamVideo");
-                const flashFx = overlay.querySelector("#btCamFlashFx");
-                const counterEl = overlay.querySelector("#btCamCounter");
-                const thumbStrip = overlay.querySelector("#btCamThumbStrip");
-                const snapBtn = overlay.querySelector("#btCamSnapBtn");
-                const doneBtn = overlay.querySelector("#btCamDoneBtn");
-                const cancelBtn = overlay.querySelector("#btCamCancelBtn");
-                const torchBtn = overlay.querySelector("#btCamTorchBtn");
-                const flipBtn = overlay.querySelector("#btCamFlipBtn");
-                const fallbackBox = overlay.querySelector("#btCamFallbackBox");
-                const fallbackInput = overlay.querySelector("#btCamFallbackInput");
-
-                function stopStream() {{
-                  if (stream) {{
-                    stream.getTracks().forEach(function(t) {{ t.stop(); }});
-                    stream = null;
-                  }}
-                }}
-
-                function closeAndSend() {{
-                  stopStream();
-                  const filesToSend = capturedList.map(function(item) {{ return item.file; }});
-                  if (filesToSend.length > 0) {{
-                    snapBtn.disabled = true;
-                    doneBtn.disabled = true;
-                    doneBtn.textContent = "⏳ Đang nạp " + filesToSend.length + " trang...";
-                    const ok = dispatchFilesToStreamlit(filesToSend);
-                    setTimeout(function() {{
-                      capturedList.forEach(function(item) {{ URL.revokeObjectURL(item.url); }});
-                      overlay.remove();
-                      if (!ok) {{
-                        alert("Không tìm thấy bộ nhận ảnh, vui lòng tải lại trang và thử lại!");
-                      }}
-                    }}, 350);
-                  }} else {{
-                    overlay.remove();
-                  }}
-                }}
-
-                function renderThumbs() {{
-                  counterEl.textContent = "📄 Đã chụp: " + capturedList.length + " trang";
-                  doneBtn.textContent = capturedList.length > 0
-                    ? "✅ XONG (" + capturedList.length + " trang)"
-                    : "✅ TẮT CAMERA";
-
-                  if (capturedList.length === 0) {{
-                    thumbStrip.innerHTML = '<span style="color:#aaa; font-size:13px;">Canh thẳng trang tài liệu vào khung và bấm chụp từng tờ...</span>';
-                    return;
-                  }}
-
-                  thumbStrip.innerHTML = "";
-                  capturedList.forEach(function(item, idx) {{
-                    const wrap = pDoc.createElement("div");
-                    wrap.style.cssText = "position:relative; flex:0 0 auto; width:46px; height:58px; border-radius:6px; overflow:hidden; border:1.5px solid #4fc3f7;";
-                    wrap.innerHTML = `
-                      <img src="${{item.url}}" style="width:100%; height:100%; object-fit:cover;" />
-                      <span style="position:absolute; bottom:1px; left:2px; background:rgba(0,0,0,0.72); color:#fff; font-size:10px; padding:0 4px; border-radius:4px;">${{idx + 1}}</span>
-                      <button type="button" data-del="${{idx}}" style="position:absolute; top:1px; right:1px; background:#d32f2f; color:#fff; border:none; border-radius:50%; width:16px; height:16px; font-size:11px; line-height:14px; cursor:pointer; padding:0;">×</button>
-                    `;
-                    wrap.querySelector("button").addEventListener("click", function() {{
-                      const removed = capturedList.splice(idx, 1)[0];
-                      if (removed) URL.revokeObjectURL(removed.url);
-                      renderThumbs();
-                    }});
-                    thumbStrip.appendChild(wrap);
-                  }});
-                  thumbStrip.scrollLeft = thumbStrip.scrollWidth;
-                }}
-
-                async function startCamera() {{
-                  stopStream();
-                  torchOn = false;
-                  try {{
-                    const constraints = {{
-                      audio: false,
-                      video: {{
-                        facingMode: useFront ? "user" : {{ ideal: "environment" }},
-                        width: {{ ideal: 2560 }},
-                        height: {{ ideal: 1920 }}
-                      }}
-                    }};
-                    stream = await navigator.mediaDevices.getUserMedia(constraints);
-                    videoEl.srcObject = stream;
-                    await videoEl.play();
-
-                    const track = stream.getVideoTracks()[0];
-                    if (track && track.getCapabilities) {{
-                      const caps = track.getCapabilities();
-                      if (caps && caps.torch) {{
-                        torchBtn.style.display = "inline-block";
-                      }} else {{
-                        torchBtn.style.display = "none";
-                      }}
-                    }}
-                  }} catch (err) {{
-                    fallbackBox.style.display = "flex";
-                  }}
-                }}
-
-                torchBtn.addEventListener("click", async function() {{
-                  if (!stream) return;
-                  const track = stream.getVideoTracks()[0];
-                  if (!track) return;
-                  try {{
-                    torchOn = !torchOn;
-                    await track.applyConstraints({{ advanced: [{{ torch: torchOn }}] }});
-                    torchBtn.style.background = torchOn ? "#fbc02d" : "rgba(255,255,255,0.16)";
-                    torchBtn.style.color = torchOn ? "#000" : "#fff";
-                  }} catch (e) {{}}
-                }});
-
-                flipBtn.addEventListener("click", function() {{
-                  useFront = !useFront;
-                  startCamera();
-                }});
-
-                snapBtn.addEventListener("click", function() {{
-                  if (!videoEl.videoWidth || !videoEl.videoHeight) return;
-                  flashFx.style.opacity = "0.75";
-                  setTimeout(function() {{ flashFx.style.opacity = "0"; }}, 130);
-                  if (navigator.vibrate) navigator.vibrate(35);
-
-                  // Giới hạn cạnh dài tối đa 2200px để iPhone Safari tải nhiều trang nhanh, không treo bộ nhớ
-                  const maxDim = 2200;
-                  let cw = videoEl.videoWidth;
-                  let ch = videoEl.videoHeight;
-                  if (Math.max(cw, ch) > maxDim) {{
-                    const ratio = maxDim / Math.max(cw, ch);
-                    cw = Math.round(cw * ratio);
-                    ch = Math.round(ch * ratio);
-                  }}
-
-                  const canvas = pDoc.createElement("canvas");
-                  canvas.width = cw;
-                  canvas.height = ch;
-                  const ctx = canvas.getContext("2d");
-                  ctx.drawImage(videoEl, 0, 0, cw, ch);
-
-                  canvas.toBlob(function(blob) {{
-                    if (!blob) return;
-                    const idxNum = capturedList.length + 1;
-                    const file = new File([blob], "Camera_Trang_" + idxNum + "_" + Date.now() + ".jpg", {{
-                      type: "image/jpeg",
-                      lastModified: Date.now()
-                    }});
-                    const url = URL.createObjectURL(blob);
-                    capturedList.push({{ file: file, url: url }});
-                    renderThumbs();
-                  }}, "image/jpeg", 0.90);
-                }});
-
-                fallbackInput.addEventListener("change", function(e) {{
-                  const fls = Array.from(e.target.files || []);
-                  fls.forEach(function(f) {{
-                    capturedList.push({{ file: f, url: URL.createObjectURL(f) }});
-                  }});
-                  renderThumbs();
-                }});
-
-                doneBtn.addEventListener("click", closeAndSend);
-                cancelBtn.addEventListener("click", closeAndSend);
-
-                await startCamera();
-              }}
-
-              document.getElementById("btnLaunchMultiCam").addEventListener("click", openContinuousCamera);
-            }})();
-            </script>
-            """,
-            height=60,
-        )
-
-        if cam_batch_files:
-            added_batch = 0
-            for bf in cam_batch_files:
-                bb = bf.getvalue()
-                bh = hashlib.md5(bb).hexdigest()
-                if bh not in st.session_state["cam_scan_seen_hashes"]:
-                    st.session_state["cam_scan_seen_hashes"].add(bh)
-                    st.session_state["cam_scan_pages"].append({
-                        "name": bf.name,
-                        "bytes": bb,
-                        "rot": 0,
-                        "fine_angle": 0.0,
-                        "crop_mode_override": None
-                    })
-                    added_batch += 1
-            if added_batch > 0:
-                st.session_state["cam_shot_key"] += 1
-                st.toast(f"✅ Đã nạp {added_batch} trang vừa chụp từ camera!")
-                st.rerun()
+        if isinstance(cam_batch_payload, dict) and cam_batch_payload.get("images"):
+            batch_id = cam_batch_payload.get("batch_id")
+            if batch_id != st.session_state["cam_last_batch_id"]:
+                st.session_state["cam_last_batch_id"] = batch_id
+                added_batch = 0
+                for idx_b, data_url in enumerate(cam_batch_payload["images"], start=1):
+                    if not isinstance(data_url, str) or "," not in data_url:
+                        continue
+                    try:
+                        b64_part = data_url.split(",", 1)[1]
+                        img_bytes = base64.b64decode(b64_part)
+                        bh = hashlib.md5(img_bytes).hexdigest()
+                        if bh not in st.session_state["cam_scan_seen_hashes"]:
+                            st.session_state["cam_scan_seen_hashes"].add(bh)
+                            st.session_state["cam_scan_pages"].append({
+                                "name": f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
+                                "bytes": img_bytes,
+                                "rot": 0,
+                                "fine_angle": 0.0,
+                                "crop_mode_override": None
+                            })
+                            added_batch += 1
+                    except Exception:
+                        pass
+                if added_batch > 0:
+                    st.session_state["cam_shot_key"] += 1
+                    st.toast(f"✅ Đã nạp {added_batch} trang vừa chụp từ camera!")
+                    st.rerun()
 
         # 2. CHỌN NHIỀU ẢNH TỪ THƯ VIỆN HOẶC MỞ WEBCAM LAPTOP
         col_src1, col_src2 = st.columns([1.45, 1.0])
