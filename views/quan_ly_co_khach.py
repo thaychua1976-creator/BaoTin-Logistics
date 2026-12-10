@@ -2469,7 +2469,7 @@ with tab_cam_scan:
             key=f"native_cam_batch_{st.session_state['cam_shot_key']}"
         )
 
-        # NÚT MỞ CAMERA CHỤP LIÊN TỤC TOÀN MÀN HÌNH (CHỤP NHIỀU TẤM -> BẤM TẮT MỚI QUAY LẠI)
+        # NÚT MỞ CAMERA CHỤP LIÊN TỤC TOÀN MÀN HÌNH (TƯƠNG THÍCH IPHONE SAFARI & ANDROID)
         components.html(
             f"""
             <!-- batch_run_{st.session_state['cam_shot_key']} -->
@@ -2527,14 +2527,13 @@ with tab_cam_scan:
                 }}
                 if (matched) {{
                   matched.style.position = "fixed";
-                  matched.style.left = "0px";
-                  matched.style.top = "0px";
-                  matched.style.width = "2px";
-                  matched.style.height = "2px";
-                  matched.style.opacity = "0";
+                  matched.style.right = "2px";
+                  matched.style.bottom = "2px";
+                  matched.style.width = "4px";
+                  matched.style.height = "4px";
+                  matched.style.opacity = "0.01";
                   matched.style.overflow = "hidden";
-                  matched.style.pointerEvents = "none";
-                  matched.style.zIndex = "-1";
+                  matched.style.zIndex = "1";
                 }}
                 return matched;
               }}
@@ -2545,26 +2544,50 @@ with tab_cam_scan:
                 window.parent.__baotinHideCamReceiverObs.observe(pDoc.body, {{ childList: true, subtree: true }});
               }}
 
-              function getReceiverInput() {{
-                const up = findAndStyleReceiverUploader();
-                if (!up) return null;
-                return up.querySelector('input[type="file"]');
-              }}
-
               function dispatchFilesToStreamlit(filesArray) {{
-                if (!filesArray || filesArray.length === 0) return;
-                const targetInput = getReceiverInput();
-                if (!targetInput) {{
-                  alert("Không tìm thấy bộ nhận ảnh, vui lòng thử lại!");
-                  return;
+                if (!filesArray || filesArray.length === 0) return false;
+                const up = findAndStyleReceiverUploader();
+                if (!up) return false;
+
+                const dropzone = up.querySelector('section[data-testid="stFileUploaderDropzone"]');
+                const targetInput = up.querySelector('input[type="file"]');
+
+                // Ưu tiên gửi sự kiện drop vào react-dropzone (hoạt động ổn định trên iPhone Safari)
+                if (dropzone) {{
+                  try {{
+                    const dropEvt = new Event("drop", {{ bubbles: true, cancelable: true }});
+                    Object.defineProperty(dropEvt, "dataTransfer", {{
+                      value: {{
+                        files: filesArray,
+                        items: filesArray.map(function(f) {{
+                          return {{
+                            kind: "file",
+                            type: f.type || "image/jpeg",
+                            getAsFile: function() {{ return f; }}
+                          }};
+                        }}),
+                        types: ["Files"]
+                      }}
+                    }});
+                    dropzone.dispatchEvent(dropEvt);
+                    return true;
+                  }} catch (e) {{}}
                 }}
-                const dt = new DataTransfer();
-                filesArray.forEach(function(f) {{
-                  dt.items.add(f);
-                }});
-                targetInput.files = dt.files;
-                targetInput.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                targetInput.dispatchEvent(new Event("change", {{ bubbles: true }}));
+
+                // Dự phòng cho trình duyệt máy tính
+                if (targetInput) {{
+                  try {{
+                    const dt = new DataTransfer();
+                    filesArray.forEach(function(f) {{
+                      dt.items.add(f);
+                    }});
+                    targetInput.files = dt.files;
+                    targetInput.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                    targetInput.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                    return true;
+                  }} catch (e2) {{}}
+                }}
+                return false;
               }}
 
               async function openContinuousCamera() {{
@@ -2664,10 +2687,20 @@ with tab_cam_scan:
                 function closeAndSend() {{
                   stopStream();
                   const filesToSend = capturedList.map(function(item) {{ return item.file; }});
-                  capturedList.forEach(function(item) {{ URL.revokeObjectURL(item.url); }});
-                  overlay.remove();
                   if (filesToSend.length > 0) {{
-                    dispatchFilesToStreamlit(filesToSend);
+                    snapBtn.disabled = true;
+                    doneBtn.disabled = true;
+                    doneBtn.textContent = "⏳ Đang nạp " + filesToSend.length + " trang...";
+                    const ok = dispatchFilesToStreamlit(filesToSend);
+                    setTimeout(function() {{
+                      capturedList.forEach(function(item) {{ URL.revokeObjectURL(item.url); }});
+                      overlay.remove();
+                      if (!ok) {{
+                        alert("Không tìm thấy bộ nhận ảnh, vui lòng tải lại trang và thử lại!");
+                      }}
+                    }}, 350);
+                  }} else {{
+                    overlay.remove();
                   }}
                 }}
 
@@ -2709,8 +2742,8 @@ with tab_cam_scan:
                       audio: false,
                       video: {{
                         facingMode: useFront ? "user" : {{ ideal: "environment" }},
-                        width: {{ ideal: 3840 }},
-                        height: {{ ideal: 2160 }}
+                        width: {{ ideal: 2560 }},
+                        height: {{ ideal: 1920 }}
                       }}
                     }};
                     stream = await navigator.mediaDevices.getUserMedia(constraints);
@@ -2754,11 +2787,21 @@ with tab_cam_scan:
                   setTimeout(function() {{ flashFx.style.opacity = "0"; }}, 130);
                   if (navigator.vibrate) navigator.vibrate(35);
 
+                  // Giới hạn cạnh dài tối đa 2200px để iPhone Safari tải nhiều trang nhanh, không treo bộ nhớ
+                  const maxDim = 2200;
+                  let cw = videoEl.videoWidth;
+                  let ch = videoEl.videoHeight;
+                  if (Math.max(cw, ch) > maxDim) {{
+                    const ratio = maxDim / Math.max(cw, ch);
+                    cw = Math.round(cw * ratio);
+                    ch = Math.round(ch * ratio);
+                  }}
+
                   const canvas = pDoc.createElement("canvas");
-                  canvas.width = videoEl.videoWidth;
-                  canvas.height = videoEl.videoHeight;
+                  canvas.width = cw;
+                  canvas.height = ch;
                   const ctx = canvas.getContext("2d");
-                  ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+                  ctx.drawImage(videoEl, 0, 0, cw, ch);
 
                   canvas.toBlob(function(blob) {{
                     if (!blob) return;
@@ -2770,7 +2813,7 @@ with tab_cam_scan:
                     const url = URL.createObjectURL(blob);
                     capturedList.push({{ file: file, url: url }});
                     renderThumbs();
-                  }}, "image/jpeg", 0.94);
+                  }}, "image/jpeg", 0.90);
                 }});
 
                 fallbackInput.addEventListener("change", function(e) {{
