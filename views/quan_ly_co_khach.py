@@ -1382,7 +1382,7 @@ def _xu_ly_camera_scan_theo_index(
 
 ################################
 def _can_thang_trang_scan(pil_img):
-    """Tự động đo góc nghiêng dòng chữ và xoay thẳng trang tài liệu với nền trắng."""
+    """Chỉ xoay khi trang thực sự nghiêng >= 1.2 độ; ảnh chụp thẳng giữ nguyên 0.0 độ."""
     import numpy as np
     from PIL import Image
 
@@ -1390,60 +1390,69 @@ def _can_thang_trang_scan(pil_img):
     if w < 40 or h < 40:
         return pil_img, 0.0
 
-    # Thu nhỏ ảnh xám để đo góc nghiêng siêu nhanh (~15ms)
-    scale = min(1.0, 560.0 / float(max(w, h)))
+    scale = min(1.0, 480.0 / float(max(w, h)))
     sw = max(32, int(round(w * scale)))
     sh = max(32, int(round(h * scale)))
     gray = np.asarray(pil_img.convert("L").resize((sw, sh), Image.Resampling.BILINEAR), dtype=np.float32)
 
-    # Cắt bỏ 10% viền ngoài để tránh mép bàn/khung ảnh làm nhiễu góc chữ
-    y0, y1 = int(sh * 0.10), int(sh * 0.90)
-    x0, x1 = int(sw * 0.10), int(sw * 0.90)
-    roi = gray[y0:y1, x0:x1]
-    if roi.size < 200:
+    cx, cy = sw * 0.5, sh * 0.5
+    max_r = min(sw, sh) * 0.40
+    yy, xx = np.ogrid[:sh, :sw]
+    circle_mask = ((xx - cx) ** 2 + (yy - cy) ** 2) <= (max_r ** 2)
+
+    roi_vals = gray[circle_mask]
+    if roi_vals.size < 200:
         return pil_img, 0.0
 
-    p15 = float(np.percentile(roi, 15))
-    p75 = float(np.percentile(roi, 75))
-    if (p75 - p15) < 18.0:
+    p15 = float(np.percentile(roi_vals, 15))
+    p75 = float(np.percentile(roi_vals, 75))
+    if (p75 - p15) < 20.0:
         return pil_img, 0.0
 
-    thresh = min(p75 - 12.0, max(p15 + 15.0, (p15 + p75) * 0.48))
-    ink_mask = Image.fromarray(((roi < thresh) * 255).astype(np.uint8), mode="L")
+    thresh = min(p75 - 14.0, max(p15 + 14.0, (p15 + p75) * 0.46))
+    y_pts, x_pts = np.where((gray < thresh) & circle_mask)
+    if y_pts.size < 80:
+        return pil_img, 0.0
 
-    def _score_angle(deg):
-        rot_m = ink_mask.rotate(deg, resample=Image.Resampling.BILINEAR, expand=False, fillcolor=0)
-        arr_m = np.asarray(rot_m, dtype=np.float32)
-        row_proj = arr_m.sum(axis=1)
-        if row_proj.size < 4:
-            return 0.0
-        return float(np.var(np.diff(row_proj)))
+    if y_pts.size > 5000:
+        step_pt = max(1, y_pts.size // 5000)
+        y_pts = y_pts[::step_pt]
+        x_pts = x_pts[::step_pt]
 
-    zero_score = _score_angle(0.0)
-    best_angle = 0.0
-    best_score = zero_score
+    xc = x_pts.astype(np.float32) - cx
+    yc = y_pts.astype(np.float32) - cy
 
-    # Quét thô từ -7.0 đến +7.0 độ (bước 0.5 độ)
-    for step_idx in range(-14, 15):
-        ang = step_idx * 0.5
-        if ang == 0.0:
-            continue
-        sc = _score_angle(ang)
-        if sc > best_score:
-            best_score = sc
-            best_angle = ang
+    angles = np.round(np.arange(-6.0, 6.01, 0.2), 2)
+    rads = np.deg2rad(angles)
+    sin_a = np.sin(rads).astype(np.float32)
+    cos_a = np.cos(rads).astype(np.float32)
 
-    # Quét tinh quanh góc tốt nhất (bước 0.1 độ)
-    for fine_idx in range(-4, 5):
-        ang = round(best_angle + fine_idx * 0.1, 2)
-        if abs(ang) > 7.5 or ang == 0.0:
-            continue
-        sc = _score_angle(ang)
-        if sc > best_score:
-            best_score = sc
-            best_angle = ang
+    y_rot = -xc[:, None] * sin_a[None, :] + yc[:, None] * cos_a[None, :] + (max_r + 3.0)
+    n_bins = int(max_r * 2) + 8
 
-    if abs(best_angle) < 0.25 or best_score <= zero_score * 1.03:
+    # Nội suy tuyến tính 2 bin liền kề + làm mượt nhẹ để triệt tiêu răng cưa khiến ảnh thẳng bị xoay lệch 0.5 độ
+    y0 = np.clip(np.floor(y_rot).astype(np.int32), 0, n_bins - 2)
+    frac = np.clip(y_rot - y0, 0.0, 1.0)
+    w0 = 1.0 - frac
+    w1 = frac
+
+    scores = np.zeros(angles.size, dtype=np.float32)
+    for idx_a in range(angles.size):
+        hist = (
+            np.bincount(y0[:, idx_a], weights=w0[:, idx_a], minlength=n_bins)
+            + np.bincount(y0[:, idx_a] + 1, weights=w1[:, idx_a], minlength=n_bins)
+        ).astype(np.float32)
+        smooth_hist = 0.25 * hist[:-2] + 0.50 * hist[1:-1] + 0.25 * hist[2:]
+        scores[idx_a] = float(np.var(np.diff(smooth_hist)))
+
+    zero_idx = int(np.argmin(np.abs(angles)))
+    zero_score = float(scores[zero_idx])
+    best_idx = int(np.argmax(scores))
+    best_angle = float(angles[best_idx])
+    best_score = float(scores[best_idx])
+
+    # Ảnh chụp thẳng hoặc lệch không đáng kể (< 1.2 độ) giữ nguyên 0.0 độ
+    if abs(best_angle) < 1.2 or best_score <= zero_score * 1.25:
         return pil_img, 0.0
 
     straightened = pil_img.rotate(
@@ -1452,7 +1461,7 @@ def _can_thang_trang_scan(pil_img):
         expand=True,
         fillcolor=(255, 255, 255),
     )
-    return straightened, round(float(best_angle), 2)
+    return straightened, round(best_angle, 2)
 ####################################
 
 # 1. KIỂM TRA ĐĂNG NHẬP (Bắt buộc)
