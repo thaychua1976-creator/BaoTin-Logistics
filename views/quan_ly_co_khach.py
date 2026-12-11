@@ -4,7 +4,7 @@ import datetime, time, re, math, base64, hashlib
 import tempfile, os, io,json
 import urllib.request
 import unicodedata
-
+import base64
 from db_config import Database
 from utils_core import parse_money_input, tao_tieu_de_kem_nut_refresh
 from co_manager import save_co_transaction, delete_co_transaction, get_don_gia_co_theo_khach_hang
@@ -2575,15 +2575,17 @@ with tab_cam_scan:
             st.session_state["cam_scan_show_live_cam"] = False
 
         # 1. CAMERA CHỤP LIÊN TỤC NHIỀU TRANG (CHIA GÓI NHỎ 120KB + ACK -> TƯƠNG THÍCH IPHONE SAFARI & KHÔNG RỚT SESSION)
-        import json
-        import base64
+        
+        
 
         if "cam_chunk_key" not in st.session_state:
             st.session_state["cam_chunk_key"] = 0
         if "cam_rx_buffer" not in st.session_state:
             st.session_state["cam_rx_buffer"] = {"sid": None, "chunks": {}}
-        if "cam_rx_done_sid" not in st.session_state:
-            st.session_state["cam_rx_done_sid"] = ""
+        if "cam_rx_done_pid" not in st.session_state:
+            st.session_state["cam_rx_done_pid"] = ""
+        if "cam_synced_pids" not in st.session_state:
+            st.session_state["cam_synced_pids"] = set()
 
         cam_chunk_rx = st.text_input(
             "__HIDDEN_CAM_CHUNK_RX__",
@@ -2596,12 +2598,18 @@ with tab_cam_scan:
             try:
                 pkt = json.loads(cam_chunk_rx)
                 sid = str(pkt.get("sid", ""))
+                pid = str(pkt.get("pid", ""))
                 idx_c = int(pkt.get("idx", -1))
                 total_c = int(pkt.get("total", 0))
                 chunk_str = pkt.get("chunk", "")
-                meta_list = pkt.get("meta", [])
+                file_name = str(pkt.get("name", ""))
 
-                if sid and total_c > 0 and 0 <= idx_c < total_c:
+                if sid and pid and total_c > 0 and 0 <= idx_c < total_c:
+                    if pid in st.session_state["cam_synced_pids"]:
+                        st.session_state["cam_rx_done_pid"] = pid
+                        st.session_state["cam_chunk_key"] += 1
+                        st.rerun()
+
                     buf = st.session_state["cam_rx_buffer"]
                     if buf.get("sid") != sid:
                         buf = {"sid": sid, "chunks": {}}
@@ -2611,51 +2619,41 @@ with tab_cam_scan:
 
                     if len(buf["chunks"]) >= total_c:
                         full_b64 = "".join(buf["chunks"][i] for i in range(total_c))
-                        pos = 0
-                        added_batch = 0
-                        for m_item in meta_list:
-                            m_len = int(m_item.get("len", 0))
-                            if m_len <= 0:
-                                continue
-                            b64_slice = full_b64[pos:pos + m_len]
-                            pos += m_len
-                            img_bytes = base64.b64decode(b64_slice)
-                            bh = hashlib.md5(img_bytes).hexdigest()
-                            if bh not in st.session_state["cam_scan_seen_hashes"]:
-                                st.session_state["cam_scan_seen_hashes"].add(bh)
-                                st.session_state["cam_scan_pages"].append({
-                                    "name": m_item.get("name") or f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
-                                    "bytes": img_bytes,
-                                    "rot": 0,
-                                    "fine_angle": 0.0,
-                                    "crop_mode_override": None
-                                })
-                                added_batch += 1
+                        img_bytes = base64.b64decode(full_b64)
+                        bh = hashlib.md5(img_bytes).hexdigest()
+                        if bh not in st.session_state["cam_scan_seen_hashes"]:
+                            st.session_state["cam_scan_seen_hashes"].add(bh)
+                            st.session_state["cam_scan_pages"].append({
+                                "name": file_name or f"Camera_Trang_{len(st.session_state['cam_scan_pages']) + 1}.jpg",
+                                "bytes": img_bytes,
+                                "rot": 0,
+                                "fine_angle": 0.0,
+                                "crop_mode_override": None
+                            })
 
+                        st.session_state["cam_synced_pids"].add(pid)
                         st.session_state["cam_rx_buffer"] = {"sid": None, "chunks": {}}
-                        st.session_state["cam_rx_done_sid"] = sid
+                        st.session_state["cam_rx_done_pid"] = pid
                         st.session_state["cam_chunk_key"] += 1
-                        if added_batch > 0:
-                            st.toast(f"✅ Đã nạp {added_batch} trang vừa chụp từ camera!")
                         st.rerun()
             except Exception as err_pkt:
                 st.session_state["cam_rx_buffer"] = {"sid": None, "chunks": {}}
                 st.session_state["cam_chunk_key"] += 1
-                st.error(f"❌ Lỗi nhận dữ liệu ảnh từ camera: {err_pkt}")
+                st.error(f"❌ Lỗi đồng bộ ảnh từ bộ nhớ máy: {err_pkt}")
 
         cur_buf = st.session_state["cam_rx_buffer"]
         ack_sid = cur_buf.get("sid") or ""
         ack_cnt = len(cur_buf.get("chunks", {}))
-        done_sid = st.session_state.get("cam_rx_done_sid", "")
+        done_pid = st.session_state.get("cam_rx_done_pid", "")
 
         st.markdown(
-            f'<div id="btCamAck" data-sid="{ack_sid}" data-count="{ack_cnt}" data-done-sid="{done_sid}" style="display:none;"></div>',
+            f'<div id="btCamAck" data-sid="{ack_sid}" data-count="{ack_cnt}" data-done-pid="{done_pid}" style="display:none;"></div>',
             unsafe_allow_html=True
         )
 
         components.html(
             f"""
-            <!-- cam_launcher_{st.session_state['cam_shot_key']} -->
+            <!-- cam_client_store_{st.session_state['cam_shot_key']} -->
             <style>
               * {{ box-sizing: border-box; margin: 0; padding: 0; }}
               body {{
@@ -2684,16 +2682,133 @@ with tab_cam_scan:
                 transform: scale(0.985);
                 opacity: 0.92;
               }}
+              #clientCacheBar {{
+                display: none;
+                margin-top: 8px;
+                padding: 8px 10px;
+                border-radius: 8px;
+                background: #f0f7ff;
+                border: 1px solid #bbdefb;
+                font-size: 13px;
+                color: #0d47a1;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                flex-wrap: wrap;
+              }}
+              .cache-mini-btn {{
+                border: 1px solid #90caf9;
+                background: #ffffff;
+                color: #0d47a1;
+                border-radius: 6px;
+                padding: 4px 8px;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
+              }}
             </style>
 
             <button type="button" id="btnLaunchMultiCam" class="multi-cam-launch-btn">
               📷 MỞ CAMERA CHỤP LIÊN TỤC (NHIỀU TRANG)
             </button>
 
+            <div id="clientCacheBar">
+              <span id="clientCacheStatus">💾 Bộ nhớ trên máy: 0 trang</span>
+              <div style="display:flex; gap:6px;">
+                <button type="button" id="btnResyncClient" class="cache-mini-btn">🔄 Đồng bộ</button>
+                <button type="button" id="btnClearClient" class="cache-mini-btn" style="color:#c62828; border-color:#ef9a9a;">🗑️ Xóa tạm</button>
+              </div>
+            </div>
+
             <script>
             (function() {{
               const pWin = window.parent;
               const pDoc = pWin.document;
+              const DB_NAME = "BaoTinCamClientDB_v1";
+              const STORE_NAME = "captured_pages";
+
+              if (!pWin.__baotinMemPages) pWin.__baotinMemPages = [];
+
+              function openClientDB() {{
+                return new Promise(function(resolve) {{
+                  if (!pWin.indexedDB) {{
+                    resolve(null);
+                    return;
+                  }}
+                  try {{
+                    const req = pWin.indexedDB.open(DB_NAME, 1);
+                    req.onupgradeneeded = function(e) {{
+                      const db = e.target.result;
+                      if (!db.objectStoreNames.contains(STORE_NAME)) {{
+                        db.createObjectStore(STORE_NAME, {{ keyPath: "pid" }});
+                      }}
+                    }};
+                    req.onsuccess = function(e) {{ resolve(e.target.result); }};
+                    req.onerror = function() {{ resolve(null); }};
+                  }} catch (err) {{
+                    resolve(null);
+                  }}
+                }});
+              }}
+
+              async function dbPutPage(item) {{
+                const db = await openClientDB();
+                if (!db) {{
+                  const idx = pWin.__baotinMemPages.findIndex(function(x) {{ return x.pid === item.pid; }});
+                  if (idx >= 0) pWin.__baotinMemPages[idx] = item;
+                  else pWin.__baotinMemPages.push(item);
+                  return;
+                }}
+                return new Promise(function(resolve) {{
+                  const tx = db.transaction(STORE_NAME, "readwrite");
+                  tx.objectStore(STORE_NAME).put(item);
+                  tx.oncomplete = function() {{ resolve(); }};
+                  tx.onerror = function() {{ resolve(); }};
+                }});
+              }}
+
+              async function dbGetAllPages() {{
+                const db = await openClientDB();
+                if (!db) {{
+                  return pWin.__baotinMemPages.slice().sort(function(a, b) {{ return a.ts - b.ts; }});
+                }}
+                return new Promise(function(resolve) {{
+                  const tx = db.transaction(STORE_NAME, "readonly");
+                  const req = tx.objectStore(STORE_NAME).getAll();
+                  req.onsuccess = function() {{
+                    const list = req.result || [];
+                    list.sort(function(a, b) {{ return a.ts - b.ts; }});
+                    resolve(list);
+                  }};
+                  req.onerror = function() {{ resolve([]); }};
+                }});
+              }}
+
+              async function dbDeletePage(pid) {{
+                const db = await openClientDB();
+                if (!db) {{
+                  pWin.__baotinMemPages = pWin.__baotinMemPages.filter(function(x) {{ return x.pid !== pid; }});
+                  return;
+                }}
+                return new Promise(function(resolve) {{
+                  const tx = db.transaction(STORE_NAME, "readwrite");
+                  tx.objectStore(STORE_NAME).delete(pid);
+                  tx.oncomplete = function() {{ resolve(); }};
+                  tx.onerror = function() {{ resolve(); }};
+                }});
+              }}
+
+              async function dbClearAll() {{
+                const db = await openClientDB();
+                pWin.__baotinMemPages = [];
+                if (!db) return;
+                return new Promise(function(resolve) {{
+                  const tx = db.transaction(STORE_NAME, "readwrite");
+                  tx.objectStore(STORE_NAME).clear();
+                  tx.oncomplete = function() {{ resolve(); }};
+                  tx.onerror = function() {{ resolve(); }};
+                }});
+              }}
 
               function hideReceiverBox() {{
                 const inp = pDoc.querySelector('input[aria-label="__HIDDEN_CAM_CHUNK_RX__"]');
@@ -2722,6 +2837,9 @@ with tab_cam_scan:
                 const inp = hideReceiverBox();
                 if (!inp) return false;
 
+                const prevActive = pDoc.activeElement;
+                try {{ inp.focus({{ preventScroll: true }}); }} catch (e) {{}}
+
                 const proto = pWin.HTMLInputElement.prototype;
                 const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
                 setter.call(inp, packetJsonStr);
@@ -2735,119 +2853,170 @@ with tab_cam_scan:
                   bubbles: true
                 }}));
                 inp.dispatchEvent(new pWin.Event("change", {{ bubbles: true }}));
+                try {{ inp.blur(); }} catch (e2) {{}}
+
+                if (prevActive && prevActive !== inp && prevActive.focus) {{
+                  try {{ prevActive.focus({{ preventScroll: true }}); }} catch (e3) {{}}
+                }}
                 return true;
               }}
 
-              function sendImagesInSmallChunks(dataUrlList, onProgress, onFinished, onError) {{
-                const CHUNK_SIZE = 850000; // 850KB/gói -> 6-8 trang gửi trọn trong 1 nhịp duy nhất (<1s), an toàn dưới 1MB WebSocket
-                const sid = String(Date.now()) + "_" + Math.floor(Math.random() * 10000);
-                const meta = [];
-                const rawB64Parts = [];
+              const cacheBar = document.getElementById("clientCacheBar");
+              const cacheStatus = document.getElementById("clientCacheStatus");
 
-                for (let i = 0; i < dataUrlList.length; i++) {{
-                  const dUrl = dataUrlList[i];
-                  const commaPos = dUrl.indexOf(",");
-                  const pureB64 = commaPos >= 0 ? dUrl.slice(commaPos + 1) : dUrl;
-                  rawB64Parts.push(pureB64);
-                  meta.push({{
-                    name: "Camera_Trang_" + (i + 1) + "_" + Date.now() + ".jpg",
-                    len: pureB64.length
-                  }});
+              async function updateCacheBarUI(extraText) {{
+                const all = await dbGetAllPages();
+                if (all.length === 0 && !extraText) {{
+                  cacheBar.style.display = "none";
+                  return;
                 }}
-
-                const fullB64 = rawB64Parts.join("");
-                const totalChunks = Math.max(1, Math.ceil(fullB64.length / CHUNK_SIZE));
-                let curIdx = 0;
-                let retries = 0;
-                let sentTime = 0;
-                let finished = false;
-
-                function cleanup(obs, timer) {{
-                  if (obs) obs.disconnect();
-                  if (timer) clearInterval(timer);
+                cacheBar.style.display = "flex";
+                if (extraText) {{
+                  cacheStatus.textContent = extraText;
+                }} else {{
+                  const pending = all.filter(function(x) {{ return !x.synced; }}).length;
+                  cacheStatus.textContent = pending > 0
+                    ? "💾 Lưu trên máy: " + all.length + " trang (⏳ đang nạp " + pending + " trang...)"
+                    : "✅ Đã lưu trên máy & nạp đủ " + all.length + " trang";
                 }}
+              }}
 
-                function dispatchCurrentChunk() {{
-                  const slice = fullB64.slice(curIdx * CHUNK_SIZE, (curIdx + 1) * CHUNK_SIZE);
-                  const pkt = JSON.stringify({{
-                    sid: sid,
-                    idx: curIdx,
-                    total: totalChunks,
-                    chunk: slice,
-                    meta: curIdx === totalChunks - 1 ? meta : []
-                  }});
-                  const ok = commitPacketToInput(pkt);
-                  if (!ok) {{
-                    finished = true;
-                    cleanup(ackObs, pollTimer);
-                    onError("Không kết nối được ô nhận dữ liệu.");
-                    return;
-                  }}
-                  sentTime = Date.now();
-                  const pct = Math.min(99, Math.round(((curIdx + 1) / totalChunks) * 100));
-                  onProgress(pct);
-                }}
+              function sendOnePhotoSafe(item) {{
+                return new Promise(function(resolve) {{
+                  const CHUNK_SIZE = 160000; // 160KB/gói -> cực nhẹ, không bao giờ chạm ngưỡng 1MB WebSocket
+                  const sid = item.pid + "_" + Date.now();
+                  const commaPos = item.dataUrl.indexOf(",");
+                  const pureB64 = commaPos >= 0 ? item.dataUrl.slice(commaPos + 1) : item.dataUrl;
+                  const totalChunks = Math.max(1, Math.ceil(pureB64.length / CHUNK_SIZE));
 
-                function checkAckNow() {{
-                  if (finished) return;
-                  const ackEl = pDoc.getElementById("btCamAck");
-                  if (!ackEl) return;
+                  let curIdx = 0;
+                  let retries = 0;
+                  let sentTime = 0;
+                  let done = false;
 
-                  const doneSidAttr = ackEl.getAttribute("data-done-sid") || "";
-                  if (doneSidAttr === sid) {{
-                    finished = true;
-                    cleanup(ackObs, pollTimer);
-                    onProgress(100);
-                    onFinished();
-                    return;
+                  function finish(ok) {{
+                    if (done) return;
+                    done = true;
+                    if (obs) obs.disconnect();
+                    if (timer) clearInterval(timer);
+                    resolve(ok);
                   }}
 
-                  const ackSidAttr = ackEl.getAttribute("data-sid") || "";
-                  const ackCntAttr = parseInt(ackEl.getAttribute("data-count") || "0", 10);
-                  if (ackSidAttr === sid && ackCntAttr >= curIdx + 1) {{
-                    curIdx += 1;
-                    retries = 0;
-                    if (curIdx >= totalChunks) {{
-                      sentTime = Date.now();
-                    }} else {{
-                      dispatchCurrentChunk();
-                    }}
-                  }}
-                }}
-
-                const ackObs = new MutationObserver(checkAckNow);
-                ackObs.observe(pDoc.body, {{
-                  childList: true,
-                  subtree: true,
-                  attributes: true,
-                  attributeFilter: ["data-sid", "data-count", "data-done-sid"]
-                }});
-
-                dispatchCurrentChunk();
-
-                const pollTimer = setInterval(function() {{
-                  if (finished) return;
-                  checkAckNow();
-                  if (finished) return;
-
-                  if (Date.now() - sentTime > 3000) {{
-                    if (curIdx >= totalChunks) {{
-                      finished = true;
-                      cleanup(ackObs, pollTimer);
-                      onFinished();
+                  function dispatchChunk() {{
+                    const slice = pureB64.slice(curIdx * CHUNK_SIZE, (curIdx + 1) * CHUNK_SIZE);
+                    const pkt = JSON.stringify({{
+                      sid: sid,
+                      pid: item.pid,
+                      name: item.name,
+                      idx: curIdx,
+                      total: totalChunks,
+                      chunk: slice
+                    }});
+                    if (!commitPacketToInput(pkt)) {{
+                      finish(false);
                       return;
                     }}
-                    if (retries < 3) {{
-                      retries += 1;
-                      dispatchCurrentChunk();
-                    }} else {{
-                      finished = true;
-                      cleanup(ackObs, pollTimer);
-                      onError("Mạng chậm khi gửi ảnh, vui lòng thử lại.");
+                    sentTime = Date.now();
+                  }}
+
+                  function checkAck() {{
+                    if (done) return;
+                    const ackEl = pDoc.getElementById("btCamAck");
+                    if (!ackEl) return;
+
+                    const donePidAttr = ackEl.getAttribute("data-done-pid") || "";
+                    if (donePidAttr === item.pid) {{
+                      finish(true);
+                      return;
+                    }}
+
+                    const ackSidAttr = ackEl.getAttribute("data-sid") || "";
+                    const ackCntAttr = parseInt(ackEl.getAttribute("data-count") || "0", 10);
+                    if (ackSidAttr === sid && ackCntAttr >= curIdx + 1) {{
+                      curIdx += 1;
+                      retries = 0;
+                      if (curIdx < totalChunks) {{
+                        dispatchChunk();
+                      }} else {{
+                        sentTime = Date.now();
+                      }}
                     }}
                   }}
-                }}, 40);
+
+                  const obs = new MutationObserver(checkAck);
+                  obs.observe(pDoc.body, {{
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ["data-sid", "data-count", "data-done-pid"]
+                  }});
+
+                  dispatchChunk();
+
+                  const timer = setInterval(function() {{
+                    if (done) return;
+                    checkAck();
+                    if (done) return;
+                    if (Date.now() - sentTime > 2200) {{
+                      if (retries < 3) {{
+                        retries += 1;
+                        dispatchChunk();
+                      }} else {{
+                        finish(false);
+                      }}
+                    }}
+                  }}, 60);
+                }});
               }}
+
+              async function syncPendingFromClient(forceAll) {{
+                if (pWin.__baotinClientSyncRunning) return;
+                pWin.__baotinClientSyncRunning = true;
+                try {{
+                  let all = await dbGetAllPages();
+                  if (forceAll) {{
+                    for (let i = 0; i < all.length; i++) {{
+                      all[i].synced = false;
+                      await dbPutPage(all[i]);
+                    }}
+                  }}
+                  const pending = all.filter(function(x) {{ return !x.synced; }});
+                  if (pending.length === 0) {{
+                    await updateCacheBarUI();
+                    return;
+                  }}
+
+                  for (let i = 0; i < pending.length; i++) {{
+                    const item = pending[i];
+                    await updateCacheBarUI("💾 Đã lưu trên máy • Đang nạp trang " + (i + 1) + "/" + pending.length + "...");
+                    const ok = await sendOnePhotoSafe(item);
+                    if (ok) {{
+                      item.synced = true;
+                      await dbPutPage(item);
+                    }} else {{
+                      await updateCacheBarUI("⚠️ Đã lưu " + all.length + " trang trên máy (bấm Đồng bộ khi mạng ổn định)");
+                      return;
+                    }}
+                  }}
+                  await updateCacheBarUI();
+                }} finally {{
+                  pWin.__baotinClientSyncRunning = false;
+                }}
+              }}
+
+              document.getElementById("btnResyncClient").addEventListener("click", function() {{
+                syncPendingFromClient(true);
+              }});
+
+              document.getElementById("btnClearClient").addEventListener("click", async function() {{
+                await dbClearAll();
+                await updateCacheBarUI();
+              }});
+
+              // Khôi phục & đồng bộ tự động nếu còn ảnh chưa nạp trên máy
+              updateCacheBarUI().then(function() {{
+                syncPendingFromClient(false);
+              }});
 
               async function openContinuousCamera() {{
                 const oldOverlay = pDoc.getElementById("baotinMultiCamOverlay");
@@ -2858,7 +3027,7 @@ with tab_cam_scan:
                 let stream = null;
                 let torchOn = false;
                 let useFront = false;
-                const capturedList = [];
+                const sessionCaptured = [];
 
                 const overlay = pDoc.createElement("div");
                 overlay.id = "baotinMultiCamOverlay";
@@ -2878,7 +3047,7 @@ with tab_cam_scan:
                 overlay.innerHTML =
                   '<div style="display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:rgba(0,0,0,0.78); color:#fff; z-index:2;">' +
                     '<button id="btCamCancelBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 12px; font-size:14px; font-weight:600; cursor:pointer;">✖️ Hủy</button>' +
-                    '<div id="btCamCounter" style="font-size:15px; font-weight:700; color:#4fc3f7;">📄 Đã chụp: 0 trang</div>' +
+                    '<div id="btCamCounter" style="font-size:15px; font-weight:700; color:#4fc3f7;">📄 Đã lưu trên máy: 0 trang</div>' +
                     '<div style="display:flex; gap:8px;">' +
                       '<button id="btCamTorchBtn" type="button" style="display:none; background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">🔦</button>' +
                       '<button id="btCamFlipBtn" type="button" style="background:rgba(255,255,255,0.16); color:#fff; border:none; border-radius:8px; padding:8px 10px; font-size:14px; cursor:pointer;">🔄</button>' +
@@ -2927,52 +3096,43 @@ with tab_cam_scan:
                   }}
                 }}
 
-                function closeCamera(shouldSend) {{
+                async function closeCameraInstant(keepCaptured) {{
                   stopStream();
-                  if (shouldSend && capturedList.length > 0) {{
-                    snapBtn.disabled = true;
-                    doneBtn.disabled = true;
-                    cancelBtn.disabled = true;
-                    doneBtn.textContent = "⏳ Đang lưu (0%)...";
-                    sendImagesInSmallChunks(
-                      capturedList.slice(),
-                      function(pct) {{
-                        doneBtn.textContent = "⏳ Đang lưu (" + pct + "%)...";
-                      }},
-                      function() {{
-                        overlay.remove();
-                      }},
-                      function(errMsg) {{
-                        overlay.remove();
-                        alert(errMsg);
-                      }}
-                    );
-                  }} else {{
-                    overlay.remove();
+                  if (!keepCaptured) {{
+                    for (let i = 0; i < sessionCaptured.length; i++) {{
+                      await dbDeletePage(sessionCaptured[i].pid);
+                    }}
+                  }}
+                  // Đóng camera ngay lập tức (0ms chờ mạng)
+                  overlay.remove();
+                  await updateCacheBarUI();
+                  if (keepCaptured && sessionCaptured.length > 0) {{
+                    syncPendingFromClient(false);
                   }}
                 }}
 
                 function renderThumbs() {{
-                  counterEl.textContent = "📄 Đã chụp: " + capturedList.length + " trang";
-                  doneBtn.textContent = capturedList.length > 0
-                    ? "✅ XONG (" + capturedList.length + " trang)"
+                  counterEl.textContent = "📄 Đã lưu trên máy: " + sessionCaptured.length + " trang";
+                  doneBtn.textContent = sessionCaptured.length > 0
+                    ? "✅ XONG (" + sessionCaptured.length + " trang)"
                     : "✅ TẮT CAMERA";
 
-                  if (capturedList.length === 0) {{
+                  if (sessionCaptured.length === 0) {{
                     thumbStrip.innerHTML = '<span style="color:#aaa; font-size:13px;">Canh thẳng trang tài liệu vào khung và bấm chụp từng tờ...</span>';
                     return;
                   }}
 
                   thumbStrip.innerHTML = "";
-                  capturedList.forEach(function(dataUrl, idx) {{
+                  sessionCaptured.forEach(function(item, idx) {{
                     const wrap = pDoc.createElement("div");
                     wrap.style.cssText = "position:relative; flex:0 0 auto; width:46px; height:58px; border-radius:6px; overflow:hidden; border:1.5px solid #4fc3f7;";
                     wrap.innerHTML =
-                      '<img src="' + dataUrl + '" style="width:100%; height:100%; object-fit:cover;" />' +
+                      '<img src="' + item.dataUrl + '" style="width:100%; height:100%; object-fit:cover;" />' +
                       '<span style="position:absolute; bottom:1px; left:2px; background:rgba(0,0,0,0.72); color:#fff; font-size:10px; padding:0 4px; border-radius:4px;">' + (idx + 1) + '</span>' +
                       '<button type="button" style="position:absolute; top:1px; right:1px; background:#d32f2f; color:#fff; border:none; border-radius:50%; width:16px; height:16px; font-size:11px; line-height:14px; cursor:pointer; padding:0;">×</button>';
-                    wrap.querySelector("button").addEventListener("click", function() {{
-                      capturedList.splice(idx, 1);
+                    wrap.querySelector("button").addEventListener("click", async function() {{
+                      const removed = sessionCaptured.splice(idx, 1)[0];
+                      if (removed) await dbDeletePage(removed.pid);
                       renderThumbs();
                     }});
                     thumbStrip.appendChild(wrap);
@@ -3022,13 +3182,13 @@ with tab_cam_scan:
                   startCamera();
                 }});
 
-                snapBtn.addEventListener("click", function() {{
+                snapBtn.addEventListener("click", async function() {{
                   if (!videoEl.videoWidth || !videoEl.videoHeight) return;
                   flashFx.style.opacity = "0.75";
                   setTimeout(function() {{ flashFx.style.opacity = "0"; }}, 130);
                   if (navigator.vibrate) navigator.vibrate(35);
 
-                  const maxDim = 1350;
+                  const maxDim = 1400;
                   let cw = videoEl.videoWidth;
                   let ch = videoEl.videoHeight;
                   if (Math.max(cw, ch) > maxDim) {{
@@ -3043,8 +3203,17 @@ with tab_cam_scan:
                   const ctx = canvas.getContext("2d");
                   ctx.drawImage(videoEl, 0, 0, cw, ch);
 
-                  const dataUrl = canvas.toDataURL("image/jpeg", 0.74);
-                  capturedList.push(dataUrl);
+                  const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+                  const nowTs = Date.now();
+                  const item = {{
+                    pid: "p_" + nowTs + "_" + Math.floor(Math.random() * 100000),
+                    name: "Camera_Trang_" + (sessionCaptured.length + 1) + "_" + nowTs + ".jpg",
+                    dataUrl: dataUrl,
+                    ts: nowTs,
+                    synced: false
+                  }};
+                  await dbPutPage(item);
+                  sessionCaptured.push(item);
                   renderThumbs();
                 }});
 
@@ -3052,9 +3221,18 @@ with tab_cam_scan:
                   const fls = Array.from(e.target.files || []);
                   fls.forEach(function(f) {{
                     const reader = new FileReader();
-                    reader.onload = function(ev) {{
+                    reader.onload = async function(ev) {{
                       if (ev.target && ev.target.result) {{
-                        capturedList.push(ev.target.result);
+                        const nowTs = Date.now();
+                        const item = {{
+                          pid: "p_" + nowTs + "_" + Math.floor(Math.random() * 100000),
+                          name: f.name || ("Camera_Trang_" + (sessionCaptured.length + 1) + ".jpg"),
+                          dataUrl: ev.target.result,
+                          ts: nowTs,
+                          synced: false
+                        }};
+                        await dbPutPage(item);
+                        sessionCaptured.push(item);
                         renderThumbs();
                       }}
                     }};
@@ -3062,8 +3240,8 @@ with tab_cam_scan:
                   }});
                 }});
 
-                doneBtn.addEventListener("click", function() {{ closeCamera(true); }});
-                cancelBtn.addEventListener("click", function() {{ closeCamera(false); }});
+                doneBtn.addEventListener("click", function() {{ closeCameraInstant(true); }});
+                cancelBtn.addEventListener("click", function() {{ closeCameraInstant(false); }});
 
                 await startCamera();
               }}
@@ -3072,7 +3250,7 @@ with tab_cam_scan:
             }})();
             </script>
             """,
-            height=60,
+            height=105,
         )
 
         # 2. CHỌN NHIỀU ẢNH TỪ THƯ VIỆN HOẶC MỞ WEBCAM LAPTOP
