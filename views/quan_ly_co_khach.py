@@ -1052,37 +1052,36 @@ def _khu_nen_mat_ban_ngoai_giay(arr):
 
 
 def _tinh_ban_do_nen_nhanh(arr):
-    """Ước lượng bản đồ ánh sáng mặt giấy bằng cửa sổ lớn (MaxFilter 13 & 21) để không bao giờ ăn vào chữ đậm hay mộc đỏ."""
+    """Ước lượng bản đồ ánh sáng bám sát mép bóng mờ (MaxFilter 7 & 11) để xóa sạch vệt xám quanh mộc đỏ và chữ ký."""
     import numpy as np
     from PIL import Image, ImageFilter
 
     h, w, _ = arr.shape
-    scale = min(1.0, 220.0 / float(max(w, h)))
+    scale = min(1.0, 260.0 / float(max(w, h)))
     sw = max(24, int(round(w * scale)))
     sh = max(24, int(round(h * scale)))
 
     small_pil = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB").resize(
         (sw, sh), Image.Resampling.BILINEAR
     )
-    # Cửa sổ lớn (13 & 21) vượt qua độ rộng con dấu/chữ đậm để chỉ lấy đúng màu nền giấy xung quanh
-    fine_small = small_pil.filter(ImageFilter.MaxFilter(size=13)).filter(
-        ImageFilter.GaussianBlur(radius=8.0)
+    # Cửa sổ 7 & 11 bám sát ranh giới bóng đổ của tay/điện thoại mà không gây loang viền xám
+    fine_small = small_pil.filter(ImageFilter.MaxFilter(size=7)).filter(
+        ImageFilter.GaussianBlur(radius=3.0)
     )
-    coarse_small = small_pil.filter(ImageFilter.MaxFilter(size=21)).filter(
-        ImageFilter.GaussianBlur(radius=20.0)
+    coarse_small = small_pil.filter(ImageFilter.MaxFilter(size=11)).filter(
+        ImageFilter.GaussianBlur(radius=7.0)
     )
 
     fine_bg = np.asarray(fine_small.resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32)
     coarse_bg = np.asarray(coarse_small.resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32)
-    bg = fine_bg * 0.65 + coarse_bg * 0.35
+    bg = fine_bg * 0.72 + coarse_bg * 0.28
 
-    # Khóa sàn độ sáng nền để vùng mộc đỏ/chữ ký dày không bao giờ bị chia sáng thành trắng
-    bg_floor = np.maximum(115.0, np.percentile(bg, 35, axis=(0, 1)) * 0.84)
+    bg_floor = np.maximum(105.0, np.percentile(bg, 25, axis=(0, 1)) * 0.80)
     return np.maximum(bg_floor, bg)
 
 
 def _lam_sach_nen_va_bong_do(arr, bg, filter_mode="magic", denoise_level="balanced"):
-    """Khử sạch bóng mờ trên nền giấy nhưng bảo toàn 100% nội dung chữ, dấu chấm, mộc đỏ & chữ ký xanh."""
+    """Triệt tiêu hoàn toàn bóng mờ (kể cả bên trong và quanh con dấu), giữ sắc nét chữ mảnh, dấu chấm, mộc đỏ & chữ ký xanh."""
     import numpy as np
 
     norm = np.minimum(255.0, (arr * 255.0) / bg)
@@ -1093,61 +1092,70 @@ def _lam_sach_nen_va_bong_do(arr, bg, filter_mode="magic", denoise_level="balanc
     blueness = nb - np.maximum(nr, ng)
     sat = np.maximum(np.maximum(nr, ng), nb) - np.minimum(np.minimum(nr, ng), nb)
 
-    # Integral Image 9x9 phát hiện cả nét chữ mảnh, dấu chấm và viền chữ dày
-    pad_l = np.pad(lum, 4, mode="edge")
+    # Integral Image 11x11 tách bạch tuyệt đối nét chữ/dấu chấm khỏi vùng nền giấy phẳng bị bóng
+    pad_l = np.pad(lum, 5, mode="edge")
     ii = np.pad(pad_l, ((1, 0), (1, 0)), mode="constant").cumsum(axis=0).cumsum(axis=1)
-    local_mean = (ii[9:, 9:] - ii[:-9, 9:] - ii[9:, :-9] + ii[:-9, :-9]) / 81.0
+    local_mean = (ii[11:, 11:] - ii[:-11, 11:] - ii[11:, :-11] + ii[:-11, :-11]) / 121.0
     local_drop = local_mean - lum
-    is_text_stroke = local_drop > 6.5
 
-    # Ngưỡng nền trắng chuẩn (212 - 232) giữ trọn dữ liệu nội dung
-    white_cut = 212.0 if denoise_level == "strong" else (232.0 if denoise_level == "soft" else 222.0)
+    # Nét chữ, dấu chấm hoặc chữ đậm luôn có độ tụt sáng cục bộ > 7.0 hoặc độ sáng < 138
+    is_text_stroke = (local_drop > 7.0) | (lum < 138.0)
+
+    white_cut = 178.0 if denoise_level == "strong" else (204.0 if denoise_level == "soft" else 190.0)
 
     if filter_mode == "bw":
-        gamma_bw = 1.65 if denoise_level == "strong" else (1.35 if denoise_level == "soft" else 1.50)
+        gamma_bw = 1.60 if denoise_level == "strong" else (1.35 if denoise_level == "soft" else 1.48)
         is_bg_bw = (~is_text_stroke) & (lum >= white_cut)
         bw_norm = np.clip((lum - 36.0) / max(1.0, (white_cut - 36.0)), 0.0, 1.0)
         bw_val = np.where(is_bg_bw, 255.0, np.power(bw_norm, gamma_bw) * 255.0)
-        bw_val = np.where(is_text_stroke, np.minimum(bw_val, np.maximum(0.0, lum - local_drop * 1.55)), bw_val)
+        bw_val = np.where(is_text_stroke, np.minimum(bw_val, np.maximum(0.0, lum - local_drop * 1.45)), bw_val)
         return np.clip(np.rint(np.stack([bw_val, bw_val, bw_val], axis=-1)), 0.0, 255.0)
 
     if filter_mode == "color-doc":
-        is_bg = (~is_text_stroke) & (lum >= white_cut) & (sat < 28.0)
-        nr = np.where(is_bg, 255.0, np.clip((nr - 8.0) * 1.04, 0.0, 255.0))
-        ng = np.where(is_bg, 255.0, np.clip((ng - 8.0) * 1.04, 0.0, 255.0))
-        nb = np.where(is_bg, 255.0, np.clip((nb - 8.0) * 1.04, 0.0, 255.0))
+        is_bg = (~is_text_stroke) & (lum >= white_cut) & (sat < 30.0)
+        nr = np.where(is_bg, 255.0, np.clip((nr - 6.0) * 1.03, 0.0, 255.0))
+        ng = np.where(is_bg, 255.0, np.clip((ng - 6.0) * 1.03, 0.0, 255.0))
+        nb = np.where(is_bg, 255.0, np.clip((nb - 6.0) * 1.03, 0.0, 255.0))
         return np.clip(np.rint(np.stack([nr, ng, nb], axis=-1)), 0.0, 255.0)
 
-    # Bảo vệ tối đa mộc đỏ & chữ ký xanh (kể cả nét mộc mờ hoặc đè lên chữ đen)
-    is_red_stamp = (redness > 10.5) & (nr > 70.0) & (lum < 245.0)
-    is_blue_ink = (~is_red_stamp) & (blueness > 10.5) & (nb > 65.0) & (lum < 245.0)
+    # Tách chuẩn nét mực mộc đỏ & chữ ký xanh (loại trừ quầng hồng nhạt do nén ảnh quanh con dấu)
+    is_red_stamp = (
+        ((redness > 15.5) & (sat > 24.0))
+        | ((redness > 11.0) & (local_drop > 5.0))
+    ) & (nr > 70.0) & (lum < 245.0)
+
+    is_blue_ink = (~is_red_stamp) & (
+        ((blueness > 14.5) & (sat > 22.0))
+        | ((blueness > 10.5) & (local_drop > 5.0))
+    ) & (nb > 65.0) & (lum < 245.0)
 
     nr_red = np.minimum(255.0, nr * 1.08 + 6.0)
-    ng_red = np.maximum(0.0, ng * 0.58)
-    nb_red = np.maximum(0.0, nb * 0.58)
+    ng_red = np.maximum(0.0, ng * 0.56)
+    nb_red = np.maximum(0.0, nb * 0.56)
 
-    nr_blue = np.maximum(0.0, nr * 0.64)
-    ng_blue = np.maximum(0.0, ng * 0.76)
-    nb_blue = np.minimum(255.0, nb * 1.11 + 6.0)
+    nr_blue = np.maximum(0.0, nr * 0.62)
+    ng_blue = np.maximum(0.0, ng * 0.75)
+    nb_blue = np.minimum(255.0, nb * 1.12 + 6.0)
 
-    gamma_val = 1.65 if denoise_level == "strong" else (1.35 if denoise_level == "soft" else 1.50)
-    is_flat_paper = (~is_text_stroke) & (~is_red_stamp) & (~is_blue_ink) & (sat < 26.0) & (local_drop < 4.0)
+    # Vùng nền giấy phẳng (bao gồm cả vùng giấy nằm lọt bên trong vòng tròn con dấu đỏ)
+    is_flat_paper = (~is_text_stroke) & (~is_red_stamp) & (~is_blue_ink) & (sat < 30.0)
     is_clean_paper = is_flat_paper & (lum >= white_cut)
 
-    t = np.clip((lum - 36.0) / max(1.0, (white_cut - 36.0)), 0.0, 1.0)
-    clean_lum = np.where(is_clean_paper, 255.0, np.power(t, gamma_val) * 255.0)
+    # Đường cong nâng sáng mượt cho các mảng bóng xám đậm (135 -> white_cut), triệt tiêu ranh giới xám/trắng
+    paper_t = np.clip((lum - 135.0) / max(1.0, (white_cut - 135.0)), 0.0, 1.0)
+    lifted_paper = lum + (255.0 - lum) * np.power(paper_t, 0.72)
 
-    # Chỉ làm sạch nhẹ dải bóng mờ phẳng (194 -> white_cut) nơi không có bất kỳ nét chữ nào
-    shadow_band = is_flat_paper & (lum >= 194.0) & (lum < white_cut)
-    shadow_t = np.clip((lum - 194.0) / max(1.0, (white_cut - 194.0)), 0.0, 1.0)
-    lifted_shadow = clean_lum + (255.0 - clean_lum) * np.power(shadow_t, 1.35)
-    clean_lum = np.where(shadow_band, lifted_shadow, clean_lum)
+    # Kéo đậm nét chữ đen, dấu chấm và viền chữ mảnh
+    stroke_lum = np.where(
+        lum < 138.0,
+        np.power(np.clip(lum / 138.0, 0.0, 1.0), 1.35) * 138.0,
+        np.maximum(0.0, lum - local_drop * 1.45),
+    )
 
-    # Kéo đậm nét chữ mảnh, dấu chấm và chữ ký đen
     clean_lum = np.where(
-        is_text_stroke,
-        np.minimum(clean_lum, np.maximum(0.0, lum - local_drop * 1.55)),
-        clean_lum,
+        is_clean_paper,
+        255.0,
+        np.where(is_flat_paper, lifted_paper, stroke_lum),
     )
     ratio = np.where(lum > 1.0, clean_lum / lum, 0.0)
 
